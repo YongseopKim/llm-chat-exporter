@@ -1,5 +1,9 @@
 import { waitForDom } from './dom-wait';
 
+// Current Grok uses native buttons; older pages explicitly set role="button".
+// Share discovery and cleanup so the source badge never becomes answer text.
+export const GROK_SOURCES_TRIGGER = 'button[aria-label$=" sources"], button[aria-label$=" source"], [role="button"][aria-label$=" sources"], [role="button"][aria-label$=" source"]';
+
 export interface GrokSources {
   /** "Search sources" section, or '' when the drawer lists no links */
   html: string;
@@ -22,7 +26,7 @@ export interface GrokSources {
  * Count each card once despite its title and domain anchors; export URLs once.
  */
 export async function readGrokSources(node: HTMLElement): Promise<GrokSources> {
-  const trigger = node.querySelector<HTMLElement>('[role="button"][aria-label$=" sources"], [role="button"][aria-label$=" source"]');
+  const trigger = node.querySelector<HTMLElement>(GROK_SOURCES_TRIGGER);
   if (!trigger) return { html: '', collected: 0, listed: null };
   const listed = Number(trigger.getAttribute('aria-label')!.match(/^(\d+) sources?$/)?.[1] ?? NaN);
   const doc = node.ownerDocument;

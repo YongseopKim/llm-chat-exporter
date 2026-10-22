@@ -5,7 +5,7 @@ import { readRichSources, readRichSourcesBatch, collectRichSources } from '../..
 // component's state.items carries titles and URLs absent from popup buttons.
 const release = { title: 'SEC release', url: 'https://www.sec.gov/release?tracking=original' };
 const statement = { title: 'SEC statement', url: 'https://www.sec.gov/statement' };
-function fixture(groups = [[release, statement]]) {
+function fixture(groups = [[release, statement]], displayed = [release, statement]) {
   window.history.replaceState(null, '', '/c/conversation');
   document.body.innerHTML = '<div data-dil-message-id="answer"><span data-d-component="popover-trigger" aria-expanded="false">SEC +1</span></div>';
   const trigger = document.querySelector<HTMLElement>('span')!;
@@ -15,7 +15,7 @@ function fixture(groups = [[release, statement]]) {
     if (old) { old.remove(); trigger.setAttribute('aria-expanded', 'false'); return; }
     trigger.setAttribute('aria-expanded', 'true'); trigger.setAttribute('aria-controls', 'sources');
     const popup = document.createElement('div'); popup.id = 'sources'; popup.setAttribute('role', 'dialog');
-    for (const source of [release, statement]) {
+    for (const source of displayed) {
       const button = document.createElement('button'); button.dataset.dComponent = 'pressable';
       button.innerHTML = `<span data-d-weight="medium">${source.title}</span>`;
       button.onclick = cardClick; popup.append(button);
@@ -45,6 +45,30 @@ it('matches popup titles to this answer sources without clicking cards or return
 
 it('reports ambiguous titles rather than assigning an unrelated URL', async () => {
   fixture([[release, statement], [{ ...release, url: 'https://other.example/release' }, statement]]);
+  const result = await readRichSources('answer');
+  expect(result.groups).toEqual([[]]);
+  expect(result.warnings.join(' ')).toMatch(/unique/);
+});
+
+it('preserves both original Wiley URLs when identical titles identify the same DOI', async () => {
+  // Observed in the supplied ledger-history answer on 2026-10-22: the two
+  // Cite components have this same title but landing/full-text URL variants.
+  const article = {
+    title: 'The emergence of double entry bookkeeping - Sangster - 2025 - The Economic History Review',
+    url: 'https://onlinelibrary.wiley.com/doi/10.1111/ehr.13358?utm_source=chatgpt.com',
+  };
+  const full = { ...article, url: 'https://onlinelibrary.wiley.com/doi/full/10.1111/ehr.13358?utm_source=chatgpt.com' };
+  const { cardClick } = fixture([[full], [article]], [article]);
+  expect(await readRichSources('answer')).toEqual({ groups: [[article, full]], warnings: [] });
+  expect(cardClick).not.toHaveBeenCalled();
+});
+
+it.each([
+  'https://onlinelibrary.wiley.com/doi/full/10.1111/other-paper',
+  'https://other.example/doi/full/10.1111/ehr.13358',
+])('does not merge same-title papers with a different DOI or publisher: %s', async url => {
+  const article = { title: 'A shared title', url: 'https://onlinelibrary.wiley.com/doi/10.1111/ehr.13358' };
+  fixture([[article], [{ ...article, url }]], [article]);
   const result = await readRichSources('answer');
   expect(result.groups).toEqual([[]]);
   expect(result.warnings.join(' ')).toMatch(/unique/);

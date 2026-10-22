@@ -53,6 +53,16 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
     const groups: RichSources['groups'] = [];
     const warnings: string[] = [];
     const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
+    // Wiley exposes the same paper through /doi/ and /doi/full/. The supplied
+    // page uses both with identical popup titles. Keep every original URL for
+    // that DOI rather than guessing which indistinguishable popup owns it.
+    const identity = (url: string) => {
+      const parsed = new URL(url);
+      const doi = parsed.hostname === 'onlinelibrary.wiley.com'
+        ? parsed.pathname.match(/^\/doi\/(?:full\/|abs\/|pdf\/|epdf\/)?(10\.\d{4,9}\/[^\s]+)$/i)?.[1]
+        : undefined;
+      return doi ? `wiley-doi:${doi.toLowerCase()}` : url;
+    };
     for (const [index, trigger] of Array.from(root.querySelectorAll<HTMLElement>('[data-d-component="popover-trigger"]')).entries()) {
       groups.push([]);
       const link = trigger.matches('a[href]') ? trigger as HTMLAnchorElement : trigger.querySelector<HTMLAnchorElement>('a[href]');
@@ -76,9 +86,12 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
         if (!titles.length || titles.some(title => !title)) throw new Error('Source popup titles unavailable.');
         const matches = candidates.filter(group => group.length === titles.length
           && group.every((source, cardIndex) => normalize(source.title) === titles[cardIndex]));
-        const distinct = new Map(matches.map(group => [JSON.stringify(group.map(source => source.url)), group]));
+        const distinct = new Set(matches.map(group => JSON.stringify(group.map(source => identity(source.url)))));
         if (distinct.size !== 1) throw new Error('Popup titles do not identify a unique source URL group.');
-        groups[index] = distinct.values().next().value!;
+        groups[index] = titles.flatMap((_, cardIndex) => {
+          const variants = new Map(matches.map(group => [group[cardIndex].url, group[cardIndex]]));
+          return Array.from(variants.values()).sort((a, b) => a.url.localeCompare(b.url));
+        });
       } catch (error) {
         warnings.push(`ChatGPT: Rich source group ${index + 1}: ${(error as Error).message}`);
       } finally {

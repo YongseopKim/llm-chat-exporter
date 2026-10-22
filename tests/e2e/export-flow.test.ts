@@ -467,6 +467,36 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  it('exports indistinguishable Wiley DOI variants in both Markdown and HTML', async () => {
+    const url = 'https://chatgpt.com/c/e2e-wiley-variants';
+    const title = 'The emergence of double entry bookkeeping - Sangster - 2025 - The Economic History Review';
+    const urls = ['https://onlinelibrary.wiley.com/doi/10.1111/ehr.13358?utm_source=chatgpt.com',
+      'https://onlinelibrary.wiley.com/doi/full/10.1111/ehr.13358?utm_source=chatgpt.com'];
+    const fixture = `<!doctype html><html><body><main><div data-turn-key="wiley"><div data-content-search-unit-key="t:2:assistant"><div class="markdown"><div data-dil-message-id="wiley-answer"><p>First claim <span data-d-component="popover-trigger" aria-expanded="false">Wiley</span></p><p>Second claim <span data-d-component="popover-trigger" aria-expanded="false">Wiley</span></p></div></div></div></div></main><script>
+      document.querySelectorAll('[data-d-component="popover-trigger"]').forEach((trigger,i)=>{trigger.onclick=()=>{const id='source-'+i;const old=document.getElementById(id);if(old){old.remove();trigger.setAttribute('aria-expanded','false');return;}trigger.setAttribute('aria-expanded','true');trigger.setAttribute('aria-controls',id);const popup=document.createElement('div');popup.id=id;popup.innerHTML='<button data-d-component="pressable"><span data-d-weight="medium">${title}</span></button>';document.body.append(popup);};});
+    </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      const pathname = new URL(request.url()).pathname;
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html', body: fixture });
+      else if (pathname === '/api/auth/session') void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ accessToken: 'fixture-token' }) });
+      else if (pathname === '/backend-api/conversation/e2e-wiley-variants') void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ mapping: { 'wiley-answer': { message: { metadata: { model_dil_v2: { appData: { opGenui: { componentResults: Object.fromEntries(urls.map((sourceUrl,i)=>[i,{state:{items:[{title,url:sourceUrl}]}}])) } } } } } } } }) });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url, { waitUntil: 'load' });
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].warnings).toBeUndefined();
+      for (const sourceUrl of urls) {
+        expect(records.find(r=>r.role==='assistant').content.split(sourceUrl)).toHaveLength(3);
+        expect(records.find(r=>r._artifact).content).toContain(sourceUrl);
+      }
+    } finally { page.off('request', intercept); await page.setRequestInterception(false); }
+  }, 30000);
+
   it('embeds CDN images in Markdown and the HTML artifact and renders them offline', async () => {
     const url = 'https://chatgpt.com/c/e2e-embedded-images';
     const imageUrl = 'https://images.openai.com/static-rsc-4/e2e-image?purpose=inline';
@@ -762,10 +792,14 @@ describe('E2E: Export Flow', () => {
       heading: 'AERO (Aerodrome / Aero) - 프로젝트의 실적과 토큰의 조건부 평가',
     },
     { title: 'Renamed report', label: 'Old report title', heading: 'Renamed report' },
-  ])('exports Claude Docs from nested sandboxed frames: $title', async ({ title, label, heading }) => {
+    { title: 'SVG report', label: 'SVG report', heading: 'SVG report', diagram: true },
+  ])('exports Claude Docs from nested sandboxed frames: $title', async (testCase) => {
+    const { title, label, heading } = testCase;
+    const diagram = 'diagram' in testCase && testCase.diagram;
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const frameUrl = `https://${artifactId}.frame.claudeusercontent.com/`;
-    const body = `<div class="tiptap ProseMirror" role="textbox" aria-label="${label}" contenteditable="true"><h1>${heading}</h1><p>Complete ending.</p><table><tr><th>Source</th></tr><tr><td><a href="https://example.org/report">Evidence</a></td></tr></table></div>`;
+    const widget = diagram ? '<style>:root{--diagram-fill:rgb(232,218,255);--diagram-axis:rgb(50,40,60)}</style><div data-lfile-widget="diagram" data-lfile-widget-state="live"><svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages"><defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z" fill="var(--diagram-axis)"/></marker></defs><rect x="24" y="40" width="200" height="80" fill="var(--diagram-fill)"/><text x="30" y="70" fill="var(--diagram-axis)">Single administrator</text><path d="M240 98H264" stroke="var(--diagram-axis)" marker-end="url(#ledger-arrow)"/></svg></div><p>Ledger structure: six stages</p>' : '';
+    const body = `<div class="tiptap ProseMirror" role="textbox" aria-label="${label}" contenteditable="true"><h1>${heading}</h1>${widget}<p>Complete ending.</p><table><tr><th>Source</th></tr><tr><td><a href="https://example.org/report">Evidence</a></td></tr></table></div>`;
     await page.setRequestInterception(true);
     const intercept = (request: HTTPRequest) => {
       const url = new URL(request.url());
@@ -796,6 +830,26 @@ describe('E2E: Export Flow', () => {
       expect(artifact?.content).toContain('Complete ending.');
       expect(artifact?.content).toContain('| [Evidence](https://example.org/report) |');
       expect(artifact?.content).not.toContain('hidden reasoning');
+      if (diagram) {
+        const originalFill = await editor!.$eval('rect', element => getComputedStyle(element).fill);
+        const encoded = artifact.content.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
+        expect(encoded).toBeDefined();
+        const preview = await browser.newPage();
+        try {
+          await preview.setOfflineMode(true);
+          await preview.setContent(`<img width="760" height="316" src="data:image/svg+xml,${encoded}">`);
+          await preview.waitForFunction(() => document.querySelector('img')!.naturalWidth > 0);
+          const result = await preview.evaluate(encoded => {
+            const svg = new DOMParser().parseFromString(decodeURIComponent(encoded), 'image/svg+xml');
+            const canvas = document.createElement('canvas'); canvas.width=760; canvas.height=316;
+            const context = canvas.getContext('2d')!; context.drawImage(document.querySelector('img')!,0,0,760,316);
+            return { fill: svg.querySelector('rect')!.style.fill, pixel: Array.from(context.getImageData(40,50,1,1).data), marker: svg.querySelector('path[marker-end]')!.getAttribute('marker-end') };
+          }, encoded!);
+          expect(result.fill).toBe(originalFill);
+          expect(result.pixel).toEqual([232,218,255,255]);
+          expect(result.marker).toBe('url(#ledger-arrow)');
+        } finally { await preview.close(); }
+      }
     } finally {
       page.off('request', intercept);
       await page.setRequestInterception(false);

@@ -20,7 +20,7 @@ import { BaseParser } from './base-parser';
 import type { ScrollOptions } from '../scroller';
 import type { ArtifactData, Conversation } from './interface';
 import { mergeTurnOrder } from './message-order';
-import { readGrokSources } from './grok-sources';
+import { GROK_SOURCES_TRIGGER, readGrokSources } from './grok-sources';
 import { readGrokFile } from './grok-files';
 import { markLineBreaks } from './line-breaks';
 import { inlineImages } from '../converter';
@@ -200,7 +200,7 @@ export class GrokParser extends BaseParser {
       const parent = node.parentElement!.cloneNode(true) as HTMLElement;
       const snapshot = parent.querySelector<HTMLElement>('.message-bubble')!;
       markLineBreaks(node, snapshot);
-      snapshot.querySelectorAll('.thinking-container, [role="button"][aria-label$=" sources"], [role="button"][aria-label$=" source"]').forEach(ui => ui.remove());
+      snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}`).forEach(ui => ui.remove());
       this.files.set(key, this.replaceFileCards(snapshot));
       if (this.extractRole(node) === 'user') restoreTypedHeadings(snapshot);
       snapshot.insertAdjacentHTML('beforeend', this.sources.get(key)!);

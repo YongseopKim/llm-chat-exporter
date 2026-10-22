@@ -14,7 +14,43 @@ export function readClaudeDocFrame(artifactId: string, title: string): string | 
       return matchesTitle && body.textContent?.trim();
     });
   if (bodies.length !== 1) return null;
+  if (Array.from(bodies[0].querySelectorAll('[data-lfile-widget]'))
+    .some(widget => widget.getAttribute('data-lfile-widget-state') !== 'live')) return null;
   const copy = bodies[0].cloneNode(true) as HTMLElement;
+  // Docs widgets contain real SVG content, not just editor icons. Freeze their
+  // live colors/fonts before leaving this frame, then protect them from the
+  // report/converter SVG cleanup by embedding each as a standalone image.
+  const originals = Array.from(bodies[0].querySelectorAll<SVGSVGElement>('svg'));
+  const copies = Array.from(copy.querySelectorAll<SVGSVGElement>('svg'));
+  originals.forEach((svg, index) => {
+    if (svg.getAttribute('aria-hidden') === 'true'
+        || !(svg.getAttribute('role') === 'img' || svg.closest('[data-lfile-widget]'))) return;
+    const imageSvg = svg.cloneNode(true) as SVGSVGElement;
+    const elements = [svg, ...Array.from(svg.querySelectorAll('*'))];
+    const imageElements = [imageSvg, ...Array.from(imageSvg.querySelectorAll('*'))];
+    const properties = ['color', 'fill', 'stroke', 'stroke-width', 'stroke-dasharray',
+      'fill-opacity', 'stroke-opacity', 'opacity', 'font-family', 'font-size',
+      'font-weight', 'font-style', 'text-anchor', 'dominant-baseline', 'visibility'];
+    elements.forEach((element, elementIndex) => {
+      const target = imageElements[elementIndex] as SVGElement;
+      const computed = window.getComputedStyle(element);
+      target.removeAttribute('class');
+      target.removeAttribute('style');
+      for (const property of properties) {
+        const value = computed.getPropertyValue(property);
+        if (value && !/url\s*\(/i.test(value)) target.style.setProperty(property, value);
+      }
+      for (const attr of Array.from(target.attributes)) {
+        if (/^on/i.test(attr.name) || /^(?:javascript|vbscript):/i.test(attr.value.trim())) target.removeAttribute(attr.name);
+      }
+    });
+    imageSvg.querySelectorAll('script, style, iframe, object, embed').forEach(node => node.remove());
+    const image = document.createElement('img');
+    image.alt = svg.getAttribute('aria-label') || svg.querySelector('title')?.textContent?.trim() || 'Document diagram';
+    image.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(imageSvg))
+      .replace(/[()']/g, char => `%${char.charCodeAt(0).toString(16)}`);
+    copies[index].replaceWith(image);
+  });
   copy.querySelectorAll('button, svg, script, style, nav, .ProseMirror-separator, .ProseMirror-trailingBreak')
     .forEach(node => node.remove());
   return copy.innerHTML;

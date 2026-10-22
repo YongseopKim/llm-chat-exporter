@@ -128,6 +128,28 @@ describe('GrokParser - project answer with a file and search sources', () => {
     vi.restoreAllMocks();
   });
 
+  it('collects native source buttons and removes their favicon strip from the answer', async () => {
+    document.body.innerHTML = page(3);
+    const legacy = document.querySelector('[role="button"][aria-label="3 sources"]')!;
+    const native = document.createElement('button');
+    native.type = 'button';
+    native.setAttribute('aria-label', '3 sources');
+    native.setAttribute('aria-expanded', 'false');
+    native.innerHTML = legacy.innerHTML;
+    legacy.replaceWith(native);
+    installSourceDrawer(true);
+    mockProjectFiles();
+    const conversation = await new GrokParser().readConversation();
+    const answer = htmlToMarkdown(conversation.messages[1].contentHtml!);
+    expect(answer).toContain('### Search sources');
+    expect(answer).toContain('[Base L2 TVL](https://a.example/tvl)');
+    expect(answer).toContain('[Coinbase Q2](https://b.example/q2)');
+    expect(answer).not.toContain('3 sources');
+    expect(answer).not.toContain('favicons');
+    expect(conversation.warnings).toEqual([]);
+    expect(document.querySelector('aside')).toBeNull();
+  });
+
   it('counts repeated result cards while exporting each URL only once', async () => {
     document.body.innerHTML = page(4);
     installSourceDrawer(true, true);

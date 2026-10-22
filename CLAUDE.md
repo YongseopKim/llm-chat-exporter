@@ -516,3 +516,25 @@ Regression coverage: `tests/unit/parsers/chatgpt-scope.test.ts` and the scoped
 source export in `tests/e2e/export-flow.test.ts`. The observed failures and timing
 were diagnosed on the user's Circle/Arc conversation; fixture timing does not
 establish live-site export timing.
+
+### Capture Completeness (2026-10-22)
+
+Claude Docs widgets can contain meaningful `svg[role="img"]` diagrams inside
+`[data-lfile-widget]`. Wait for the widget's `data-lfile-widget-state="live"`,
+resolve its SVG colors and fonts in the original frame, and embed the SVG as a
+data image before report/Markdown cleanup removes SVG icons. Keep the caption
+and original document untouched. The frame reader is serialized by
+`chrome.scripting` and must remain self-contained.
+
+Grok now uses native `button[aria-label$=" sources"]` elements without an
+explicit `role` attribute. Use the same trigger selector for source discovery
+and snapshot cleanup, supporting both native and older explicit-role buttons.
+Otherwise the source list is silently skipped and favicon controls enter the
+answer instead.
+
+ChatGPT can return identical popup titles for Wiley `/doi/<DOI>` and
+`/doi/full/<DOI>` URLs in the same answer. Match complete ordered popup titles
+as before, but accept URL variants identifying the same Wiley DOI and preserve
+all original URLs. Never resolve genuinely different documents by candidate
+order, title similarity, or a DOI-looking path on another host. Keep ambiguity
+warnings for those cases.

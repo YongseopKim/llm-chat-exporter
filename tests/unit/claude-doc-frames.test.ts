@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectClaudeDoc, readClaudeDocFrame } from '../../src/claude-doc-frames';
+import { htmlToMarkdown } from '../../src/content/converter';
+import { reportHtml } from '../../src/content/parsers/report-html';
 
 const id = '22222222-2222-4222-8222-222222222222';
 const originalAncestors = Object.getOwnPropertyDescriptor(document.location, 'ancestorOrigins');
@@ -13,6 +15,46 @@ afterEach(() => {
 });
 
 describe('Claude Docs frame acquisition', () => {
+  it('waits for document widgets instead of exporting their loading caption', () => {
+    Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
+    document.body.innerHTML = '<div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1><div data-lfile-widget="diagram" data-lfile-widget-state="loading">Diagram caption</div></div>';
+    expect(readClaudeDocFrame(id, 'Report')).toBeNull();
+  });
+
+  it('preserves a document SVG widget through report cleanup and Markdown conversion', () => {
+    Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
+    document.body.innerHTML = `<style>.diagram-node { fill: rgb(12, 34, 56); }</style>
+      <div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1>
+        <div role="figure" aria-label="Widget" data-lfile-embed="node/diagram">
+          <div data-lfile-widget="diagram" data-lfile-widget-state="live">
+            <svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages">
+              <defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z"/></marker></defs>
+              <rect class="diagram-node" x="24" y="40" width="200" height="80"/>
+              <path d="M240 98H264" marker-end="url(#ledger-arrow)"/>
+              <text x="30" y="60">Single administrator</text><text x="270" y="60">Shared ledger</text>
+            </svg>
+          </div><p>Ledger structure: six stages</p>
+        </div><p>Complete ending.</p><button>Comment</button><svg aria-hidden="true"><path d="M1 1"/></svg>
+      </div>`;
+    const original = document.querySelector('svg[role="img"]')!.outerHTML;
+    const html = readClaudeDocFrame(id, 'Report')!;
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const markdown = htmlToMarkdown(reportHtml(body));
+    const encoded = markdown.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
+    expect(encoded).toBeDefined();
+    const svg = new DOMParser().parseFromString(decodeURIComponent(encoded!), 'image/svg+xml');
+    expect(svg.querySelector('rect')?.getAttribute('style')).toContain('fill: rgb(12, 34, 56)');
+    expect(svg.querySelector('path[marker-end]')?.getAttribute('d')).toBe('M240 98H264');
+    expect(svg.querySelector('marker')?.id).toBe('ledger-arrow');
+    expect(svg.documentElement.textContent).toContain('Single administrator');
+    expect(svg.documentElement.textContent).toContain('Shared ledger');
+    expect(markdown).toContain('Ledger structure: six stages');
+    expect(markdown).toContain('Complete ending.');
+    expect(markdown).not.toContain('Comment');
+    expect(body.querySelectorAll('img')).toHaveLength(1);
+    expect(document.querySelector('svg[role="img"]')!.outerHTML).toBe(original);
+  });
+
   it('reads only the matching editor in the requested artifact origin', () => {
     Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
     document.body.innerHTML = '<aside>Private comment</aside><div class="ProseMirror" role="textbox" aria-label="Report"><h1>Original body</h1><p>Ending.<svg></svg></p><img class="ProseMirror-separator"><br class="ProseMirror-trailingBreak"></div>';
