@@ -14,6 +14,10 @@ export function readClaudeDocFrame(artifactId: string, title: string): string | 
       return matchesTitle && body.textContent?.trim();
     });
   if (bodies.length !== 1) return null;
+  // On a cold open, the editor contains the widget's embed and caption before
+  // Claude creates data-lfile-widget. An empty widget query is not readiness.
+  if (Array.from(bodies[0].querySelectorAll('[data-lfile-embed][role="figure"][aria-label="Widget"]'))
+    .some(embed => !embed.querySelector('[data-lfile-widget]'))) return null;
   if (Array.from(bodies[0].querySelectorAll('[data-lfile-widget]'))
     .some(widget => widget.getAttribute('data-lfile-widget-state') !== 'live')) return null;
   const copy = bodies[0].cloneNode(true) as HTMLElement;

@@ -799,7 +799,8 @@ describe('E2E: Export Flow', () => {
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const frameUrl = `https://${artifactId}.frame.claudeusercontent.com/`;
     const widget = diagram ? '<style>:root{--diagram-fill:rgb(232,218,255);--diagram-axis:rgb(50,40,60)}</style><div data-lfile-widget="diagram" data-lfile-widget-state="live"><svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages"><defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z" fill="var(--diagram-axis)"/></marker></defs><rect x="24" y="40" width="200" height="80" fill="var(--diagram-fill)"/><text x="30" y="70" fill="var(--diagram-axis)">Single administrator</text><path d="M240 98H264" stroke="var(--diagram-axis)" marker-end="url(#ledger-arrow)"/></svg></div><p>Ledger structure: six stages</p>' : '';
-    const body = `<div class="tiptap ProseMirror" role="textbox" aria-label="${label}" contenteditable="true"><h1>${heading}</h1>${widget}<p>Complete ending.</p><table><tr><th>Source</th></tr><tr><td><a href="https://example.org/report">Evidence</a></td></tr></table></div>`;
+    const placeholder = '<div data-lfile-embed="node/diagram" role="figure" aria-label="Widget"><div data-lfile-embed-body></div><div data-lfile-embed-caption>Ledger structure: six stages</div></div>';
+    const body = `<div class="tiptap ProseMirror" role="textbox" aria-label="${label}" contenteditable="true"><h1>${heading}</h1>${diagram ? placeholder : ''}<p>Complete ending.</p><table><tr><th>Source</th></tr><tr><td><a href="https://example.org/report">Evidence</a></td></tr></table></div>`;
     await page.setRequestInterception(true);
     const intercept = (request: HTTPRequest) => {
       const url = new URL(request.url());
@@ -809,7 +810,10 @@ describe('E2E: Export Flow', () => {
         void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: `<iframe id="frame-content" src="${frameUrl}"></iframe>` });
       } else if (request.isNavigationRequest() && request.url() === frameUrl) {
         // Claude Docs renders the editor at runtime, not in the srcdoc HTML.
-        const srcdoc = `<body><script>document.body.innerHTML=${JSON.stringify(body)}<\/script></body>`;
+        // A cold-open document exposes the embed caption before creating the
+        // runtime widget. Do not let that initial editor count as complete.
+        const hydrate = diagram ? `setTimeout(()=>{document.querySelector('[data-lfile-embed-body]').innerHTML=${JSON.stringify(widget)};},5000);` : '';
+        const srcdoc = `<body><script>document.body.innerHTML=${JSON.stringify(body)};${hydrate}<\/script></body>`;
         void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: `<iframe data-testid="ldoc-iframe" sandbox="allow-scripts" srcdoc="${srcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>` });
       } else if (url.origin === 'https://claude.ai' && url.pathname === CLAUDE_API_PATH) {
         void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(getClaudeConversation()) });
@@ -831,9 +835,9 @@ describe('E2E: Export Flow', () => {
       expect(artifact?.content).toContain('| [Evidence](https://example.org/report) |');
       expect(artifact?.content).not.toContain('hidden reasoning');
       if (diagram) {
-        const originalFill = await editor!.$eval('rect', element => getComputedStyle(element).fill);
         const encoded = artifact.content.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
         expect(encoded).toBeDefined();
+        const originalFill = await editor!.$eval('rect', element => getComputedStyle(element).fill);
         const preview = await browser.newPage();
         try {
           await preview.setOfflineMode(true);

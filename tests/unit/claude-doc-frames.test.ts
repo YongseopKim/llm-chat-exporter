@@ -15,6 +15,22 @@ afterEach(() => {
 });
 
 describe('Claude Docs frame acquisition', () => {
+  it('waits for a widget embed before its runtime widget element exists', () => {
+    Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
+    document.body.innerHTML = `<div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1>
+      <div data-lfile-embed="node/diagram" role="figure" aria-label="Widget">
+        <div data-lfile-embed-body></div><div data-lfile-embed-caption>Diagram caption</div>
+      </div><p>Complete ending.</p></div>`;
+    expect(readClaudeDocFrame(id, 'Report')).toBeNull();
+    const body = document.querySelector('[data-lfile-embed-body]')!;
+    body.setAttribute('data-lfile-widget', 'diagram');
+    body.setAttribute('data-lfile-widget-state', 'loading');
+    expect(readClaudeDocFrame(id, 'Report')).toBeNull();
+    body.setAttribute('data-lfile-widget-state', 'live');
+    body.innerHTML = '<p>Rendered widget content.</p>';
+    expect(readClaudeDocFrame(id, 'Report')).toContain('Rendered widget content.');
+  });
+
   it('waits for document widgets instead of exporting their loading caption', () => {
     Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
     document.body.innerHTML = '<div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1><div data-lfile-widget="diagram" data-lfile-widget-state="loading">Diagram caption</div></div>';

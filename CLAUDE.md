@@ -522,7 +522,10 @@ establish live-site export timing.
 Claude Docs widgets can contain meaningful `svg[role="img"]` diagrams inside
 `[data-lfile-widget]`. Wait for the widget's `data-lfile-widget-state="live"`,
 resolve its SVG colors and fonts in the original frame, and embed the SVG as a
-data image before report/Markdown cleanup removes SVG icons. Keep the caption
+data image before report/Markdown cleanup removes SVG icons. A cold-open editor
+can expose a `[data-lfile-embed][role="figure"][aria-label="Widget"]` caption
+before its `[data-lfile-widget]` exists. Wait for that widget to appear too;
+an empty widget query does not mean the document is ready. Keep the caption
 and original document untouched. The frame reader is serialized by
 `chrome.scripting` and must remain self-contained.
 
