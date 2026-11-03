@@ -93,7 +93,7 @@ export class GrokParser extends BaseParser {
   protected override extractRole(node: HTMLElement): 'user' | 'assistant' {
     const testId = node.getAttribute('data-testid');
     if (testId === 'user-message') return 'user';
-    if (testId === 'assistant-message') return 'assistant';
+    if (testId === 'assistant-message' || node.getAttribute('data-bot-message-text') === 'true') return 'assistant';
     const parent = node.parentElement;
     if (!parent) return 'user';
 
@@ -179,9 +179,10 @@ export class GrokParser extends BaseParser {
   private async snapshotMountedMessages(): Promise<void> {
     const keys: string[] = [];
     for (const node of super.getMessageNodes()) {
-      // Both user and assistant rows have stable response-UUID IDs. Never
-      // deduplicate by their text: repeated prompts and answers are real turns.
-      const key = node.parentElement?.id || node.closest('[data-plane-row]')?.getAttribute('data-plane-row');
+      // Normal chats use response UUIDs; bots use entry IDs or plane rows.
+      // Never deduplicate by text: repeated messages are real turns.
+      const key = node.closest('[data-bot-entry-id]')?.getAttribute('data-bot-entry-id')
+        || node.parentElement?.id || node.closest('[data-plane-row]')?.getAttribute('data-plane-row');
       if (!key) continue;
       keys.push(key);
       if (!this.sources.has(key)) {
@@ -198,7 +199,9 @@ export class GrokParser extends BaseParser {
       }
       // Keep the parent too: legacy Grok roles are marked by sibling buttons.
       const parent = node.parentElement!.cloneNode(true) as HTMLElement;
-      const snapshot = parent.querySelector<HTMLElement>('.message-bubble')!;
+      // Preserve the exact body within its cloned parent, including bot bodies
+      // whose configured selector is scoped to the live transcript scroller.
+      const snapshot = parent.children[Array.from(node.parentElement!.children).indexOf(node)] as HTMLElement;
       markLineBreaks(node, snapshot);
       snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}`).forEach(ui => ui.remove());
       this.files.set(key, this.replaceFileCards(snapshot));

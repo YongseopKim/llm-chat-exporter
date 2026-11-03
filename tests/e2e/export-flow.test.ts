@@ -162,6 +162,23 @@ function getVirtualizedGrokHtml(): string {
   </script></body></html>`;
 }
 
+/** Bot transcript bodies measured on the user's /bot page, virtualized here. */
+function getVirtualizedBotHtml(): string {
+  return `<!doctype html><html><head><title>Bot - Grok</title><style>
+    #chat { height:500px; overflow-y:auto; position:relative; }
+    #history { height:3000px; position:relative; }
+    .row { position:absolute; height:500px; }
+  </style></head><body><main><div id="chat" data-testid="bot-transcript-scroller"><div id="history"></div></div></main><script>
+    const chat = document.getElementById('chat');
+    const history = document.getElementById('history');
+    function mount() {
+      const first = Math.min(4, Math.floor(chat.scrollTop / 500));
+      history.innerHTML = [first,first+1].map(i=>'<div class="row" data-plane-row="row-'+i+'" style="top:'+i*500+'px"><div data-bot-entry-id="entry-'+i+'"><div><div '+(i%2?'data-bot-message-text="true"':'data-testid="user-message"')+'><p>Repeated '+(i%2?'answer':'prompt')+'</p><a href="https://example.com/filing-'+i+'.pdf">Filing '+i+'</a></div><button aria-label="메시지에 답장하기">Reply</button></div></div></div>').join('');
+    }
+    chat.addEventListener('scroll', mount); chat.scrollTop=1000; mount();
+  </script></body></html>`;
+}
+
 /** A source drawer remounts the conversation while the exporter holds its old scroller. */
 function getReplacedGrokHtml(): string {
   return getVirtualizedGrokHtml().replace('const chat =', 'let chat =').replace('const history =', 'let history =')
@@ -663,6 +680,7 @@ describe('E2E: Export Flow', () => {
     ['https://grok.com/c/e2e-virtualized-sources', getVirtualizedGrokHtml, 'grok'],
     ['https://grok.com/c/e2e-from-top', () => getVirtualizedGrokHtml().replace('chat.scrollTop=2500', 'chat.scrollTop=0'), 'grok'],
     ['https://grok.com/c/e2e-from-middle', () => getVirtualizedGrokHtml().replace('chat.scrollTop=2500', 'chat.scrollTop=1000'), 'grok'],
+    ['https://grok.com/bot/e2e-virtualized', getVirtualizedBotHtml, 'grok'],
     ['https://grok.com/c/e2e-replaced-scroller', getReplacedGrokHtml, 'grok'],
   ] as const)('should preserve all virtualized bodies and source links on %s', async (url, fixture, platform) => {
     await page.setRequestInterception(true);
