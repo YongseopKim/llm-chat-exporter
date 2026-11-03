@@ -45,3 +45,29 @@ it('ignores matching body attributes outside the bot transcript', () => {
   expect(nodes).toHaveLength(1);
   expect(parser.parseNode(nodes[0])).toMatchObject({ role: 'assistant', contentHtml: '<p>Answer</p>' });
 });
+
+it('exports a bot page card as an HTML artifact read from its frame', async () => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const title = '토큰 리서치 (2026-11-01)';
+  document.body.innerHTML = `<div data-testid="bot-transcript-scroller">
+    ${entry('t1s2', '<p>Done.</p>').replace('<button', `<div data-testid="bot-page-card"><div inert><iframe title="${title}" src="/bot-page"></iframe></div><span id="x">${title}</span></div><button`)}
+  </div>`;
+  vi.mocked(chrome.runtime.sendMessage).mockReset().mockResolvedValue({ success: true, html: '<!doctype html><html><body><h1>Report</h1></body></html>' });
+  const conversation = await new GrokParser().readConversation();
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'READ_GROK_BOT_PAGE', title, onlyCard: true });
+  expect(htmlToMarkdown(conversation.messages[0].contentHtml!)).toBe(`Done.\n\n[Artifact: ${title}.html]`);
+  expect(conversation.artifacts).toEqual([{ title: `${title}.html`, version: 'rendered', content: '<!doctype html><html><body><h1>Report</h1></body></html>' }]);
+  expect(conversation.warnings).toEqual([]);
+});
+
+it('warns and keeps a marker when the bot page frame cannot be read', async () => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  document.body.innerHTML = `<div data-testid="bot-transcript-scroller">
+    ${entry('t1s2', '<p>Done.</p>').replace('<button', '<div data-testid="bot-page-card"><iframe title="Report" src="/bot-page"></iframe></div><button')}
+  </div>`;
+  vi.mocked(chrome.runtime.sendMessage).mockReset().mockResolvedValue({ success: false, error: 'frame missing' });
+  const conversation = await new GrokParser().readConversation();
+  expect(htmlToMarkdown(conversation.messages[0].contentHtml!)).toBe('Done.\n\n[Page unavailable: Report]');
+  expect(conversation.artifacts).toEqual([]);
+  expect(conversation.warnings).toEqual([expect.stringContaining('frame missing')]);
+});

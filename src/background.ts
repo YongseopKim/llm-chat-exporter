@@ -7,6 +7,7 @@ import { isSupportedUrl, generateFilename } from './utils/background-utils';
 import { collectRichSources } from './chatgpt-rich-sources';
 import { collectResearchFrames } from './research-frames';
 import { collectClaudeDoc } from './claude-doc-frames';
+import { collectGrokBotPage } from './grok-bot-page-frames';
 import { handleImageRequest } from './image-assets';
 import { collectClaudeVisualization } from './claude-visualization-frames';
 import {
@@ -25,6 +26,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
   collectClaudeVisualization(sender.tab.id, message.frameName, message.frameUrl).then(
+    html => sendResponse({ success: true, html }),
+    error => sendResponse({ success: false, error: error.message }),
+  );
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type !== 'READ_GROK_BOT_PAGE') return false;
+  if (!sender.tab?.id || !sender.tab.url || new URL(sender.tab.url).hostname !== 'grok.com' || sender.frameId !== 0
+      || typeof message.title !== 'string' || typeof message.onlyCard !== 'boolean') {
+    sendResponse({ success: false, error: 'Bot pages must be requested by the Grok conversation.' });
+    return false;
+  }
+  collectGrokBotPage(sender.tab.id, message.title, message.onlyCard).then(
     html => sendResponse({ success: true, html }),
     error => sendResponse({ success: false, error: error.message }),
   );

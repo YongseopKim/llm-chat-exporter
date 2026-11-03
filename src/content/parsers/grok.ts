@@ -79,6 +79,10 @@ export class GrokParser extends BaseParser {
   /** Names of the files each message's cards stand for */
   private readonly files = new Map<string, string[]>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
+  /** Bot page cards of each message, in page order, and their captured HTML */
+  private readonly pageCards = new Map<string, string[]>();
+  private readonly pages = new Map<string, ArtifactData>();
+  private readonly pageFailures = new Map<string, { attempts: number; error: string }>();
   private order: string[] = [];
   constructor() {
     super('grok');
@@ -136,6 +140,9 @@ export class GrokParser extends BaseParser {
     this.sources.clear();
     this.files.clear();
     this.imageCache.clear();
+    this.pageCards.clear();
+    this.pages.clear();
+    this.pageFailures.clear();
     this.order = [];
     const exportUrl = document.location.href;
     await super.loadAllMessages({
@@ -167,6 +174,13 @@ export class GrokParser extends BaseParser {
         artifacts.push(await readGrokFile(name));
       } catch (error) {
         conversation.warnings.push(`Grok: could not read the file "${name}": ${(error as Error).message}`);
+      }
+    }
+    for (const key of this.order) {
+      for (const id of this.pageCards.get(key) ?? []) {
+        const page = this.pages.get(id);
+        if (page) artifacts.push(page);
+        else conversation.warnings.push(`Grok: could not read the bot page of ${id}: ${this.pageFailures.get(id)?.error ?? 'its card was never mounted.'}`);
       }
     }
     return { ...conversation, artifacts };
@@ -205,6 +219,7 @@ export class GrokParser extends BaseParser {
       markLineBreaks(node, snapshot);
       snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}`).forEach(ui => ui.remove());
       this.files.set(key, this.replaceFileCards(snapshot));
+      await this.capturePageCards(key, node, snapshot);
       if (this.extractRole(node) === 'user') restoreTypedHeadings(snapshot);
       snapshot.insertAdjacentHTML('beforeend', this.sources.get(key)!);
       if (snapshot.querySelector('img[src^="https://assets.grok.com/"]')) {
@@ -236,6 +251,53 @@ export class GrokParser extends BaseParser {
       names.push(name);
     });
     return names;
+  }
+
+  /**
+   * Capture each bot page card's report and replace the card with a marker
+   *
+   * Measured on 2026-11-03: a bot's report is `[data-testid="bot-page-card"]`
+   * holding a sandboxed `grok.com/bot-page` iframe. The shell is empty and the
+   * conversation posts the report into it, so neither the card text (title
+   * only) nor the chat page can read it; the background worker reads the
+   * frame. The card must be mounted, so this runs at every scroll stop.
+   */
+  private async capturePageCards(key: string, node: HTMLElement, snapshot: HTMLElement): Promise<void> {
+    // The card is a sibling of the message text inside the same bot entry,
+    // so it is absent from the exported body and its marker is appended.
+    const entry = node.closest('[data-bot-entry-id]') ?? node;
+    const live = Array.from(entry.querySelectorAll<HTMLElement>('[data-testid="bot-page-card"]'));
+    if (!live.length) return;
+    const total = document.querySelectorAll('[data-testid="bot-page-card"]').length;
+    const ids = live.map((_, index) => `${key}#${index}`);
+    this.pageCards.set(key, ids);
+    for (const [index, card] of live.entries()) {
+      const id = ids[index];
+      const title = card.querySelector('iframe')?.title?.trim()
+        || card.querySelector('[id]')?.textContent?.trim() || 'Grok page';
+      const stem = title.replace(/[\\/:*?"<>|]+/g, '-');
+      let filename = `${stem}.html`;
+      for (let number = 2; Array.from(this.pages.values()).some(p => p.title === filename && p !== this.pages.get(id)); number++) {
+        filename = `${stem}-${number}.html`;
+      }
+      if (!this.pages.has(id) && (this.pageFailures.get(id)?.attempts ?? 0) < 2) {
+        try {
+          const response = await chrome.runtime.sendMessage({ type: 'READ_GROK_BOT_PAGE', title, onlyCard: total === 1 });
+          if (!response?.success || typeof response.html !== 'string' || !response.html.trim()) {
+            throw new Error(response?.error || 'empty page');
+          }
+          this.pages.set(id, { title: filename, version: 'rendered', content: response.html });
+        } catch (error) {
+          this.pageFailures.set(id, { attempts: (this.pageFailures.get(id)?.attempts ?? 0) + 1, error: (error as Error).message });
+        }
+      }
+      const marker = snapshot.ownerDocument.createElement('span');
+      marker.setAttribute('data-export-placeholder', '');
+      marker.textContent = this.pages.has(id) ? `[Artifact: ${this.pages.get(id)!.title}]` : `[Page unavailable: ${title}]`;
+      const paragraph = snapshot.ownerDocument.createElement('p');
+      paragraph.append(marker);
+      snapshot.append(paragraph);
+    }
   }
 
   /**
