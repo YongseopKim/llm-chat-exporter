@@ -56,7 +56,7 @@ export async function buildJsonl(
 
   // One line per document the answers produced, after the messages
   for (const artifact of artifacts) {
-    const content = /\.html$/i.test(artifact.title) && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(artifact.content)
+    const content = artifact.version !== 'file' && !artifact.encoding && /\.html$/i.test(artifact.title) && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(artifact.content)
       ? await inlineImages(artifact.content, images)
       : artifact.content;
     lines.push(JSON.stringify({ _artifact: true, ...artifact, content }));

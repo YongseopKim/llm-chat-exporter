@@ -112,3 +112,23 @@ it('fetches the conversation once for mounted answers and keeps identical titles
   expect(result.second).toEqual({ groups: [secondSources], warnings: [] });
   expect(JSON.stringify(result)).not.toContain('fixture-token');
 });
+
+it('waits for source titles when popup cards mount before their content', async () => {
+  const { trigger } = fixture();
+  trigger.onclick = () => {
+    const old = document.getElementById('sources');
+    if (old) { old.remove(); trigger.setAttribute('aria-expanded', 'false'); return; }
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-controls', 'sources');
+    const popup = document.createElement('div'); popup.id = 'sources';
+    popup.innerHTML = '<button data-d-component="pressable"></button><button data-d-component="pressable"></button>';
+    document.body.append(popup);
+    setTimeout(() => {
+      popup.querySelectorAll('button').forEach((card, index) => {
+        card.innerHTML = `<span data-d-weight="medium">${[release, statement][index].title}</span>`;
+      });
+    }, 50);
+  };
+  expect(await readRichSources('answer')).toEqual({ groups: [[release, statement]], warnings: [] });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+});

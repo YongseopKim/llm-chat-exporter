@@ -50,6 +50,70 @@ describe('ChatGPTParser - current ChatGPT DOM', () => {
     global.window = originalWindow;
   });
 
+  it('collects mixed legacy and current turns without duplicating nested role nodes', () => {
+    document.body.innerHTML = `<section data-turn="assistant" data-turn-id="legacy"><div data-message-author-role="assistant"><div class="markdown">Legacy</div></div></section>${pair('current', 1)}`;
+    const parser = new ChatGPTParser();
+    expect(parser.getMessageNodes().map(node => parser.parseNode(node).role)).toEqual(['assistant', 'user', 'assistant']);
+  });
+
+  it('keeps an attachment-only prompt and an empty identified answer outside search-unit wrappers', async () => {
+    // A compatibility fixture using the existing heading, bubble and message-ID
+    // attributes. The live attachment omission is known; its exact wrapper is
+    // not available in the saved export.
+    document.body.innerHTML = `${pair('before', 0)}<div data-turn-key="files">
+      <div><h4 class="sr-only" data-conversation-role="user">You said:</h4>
+        <div data-user-message-bubble><button>붙여넣은 텍스트(1)(10).txt</button></div>
+      </div>
+      <div><h4 class="sr-only" data-conversation-role="assistant">ChatGPT said:</h4>
+        <div data-chatgpt-search-message-ids="empty-answer"></div>
+      </div></div>${pair('after', 2)}`;
+    const parser = new ChatGPTParser();
+    const conversation = await parser.readConversation();
+    const rows = (await buildJsonl(conversation.messages, { platform: 'chatgpt', url: window.location.href, exported_at: '2026-11-05' })).split('\n').map(row => JSON.parse(row));
+    expect(rows.filter(row => row.role).map(row => [row.role, row.content])).toEqual([
+      ['user', 'User 0'], ['assistant', 'Assistant 0\n\n```\ncode 0\n```'],
+      ['user', '[File: 붙여넣은 텍스트(1)(10).txt]'], ['assistant', ''],
+      ['user', 'User 2'], ['assistant', 'Assistant 2\n\n```\ncode 2\n```'],
+    ]);
+  });
+
+  it('preserves generated file names and warns when the page hides their download URLs', async () => {
+    document.body.innerHTML = `<div data-turn-key="files"><div data-content-search-unit-key="t:2:assistant"><div data-markdown-text-style="assistant-message">Download the results.</div>
+      <button aria-label="crypto_etf_backtest_partial_2024_2026.xlsx 미리보기 열기"></button>
+      <button aria-label="crypto_etf_backtest_reproduce.py 미리보기 열기"></button></div></div>`;
+    const result = await new ChatGPTParser().readConversation();
+    const rows = (await buildJsonl(result.messages, { platform: 'chatgpt', url: window.location.href, exported_at: '2026-11-05', warnings: result.warnings }, result.artifacts)).split('\n').map(row => JSON.parse(row));
+    expect(rows[1].content).toContain('[Artifact: crypto_etf_backtest_partial_2024_2026.xlsx]');
+    expect(rows[1].content).toContain('[Artifact: crypto_etf_backtest_reproduce.py]');
+    expect(rows[0].warnings).toEqual([
+      expect.stringContaining('crypto_etf_backtest_partial_2024_2026.xlsx'),
+      expect.stringContaining('crypto_etf_backtest_reproduce.py'),
+    ]);
+  });
+
+  it('exports a generated binary file while leaving user attachment downloads alone', async () => {
+    document.body.innerHTML = `<div data-turn-key="downloads">
+      <div data-content-search-unit-key="t:0:user"><div class="whitespace-pre-wrap">Use the attachment</div><a href="/uploaded" download="private.zip">private.zip</a></div>
+      <div data-content-search-unit-key="t:2:assistant"><div data-markdown-text-style="assistant-message">Results</div><a href="/generated" download="results.xlsx">Workbook</a></div></div>`;
+    const original = new Uint8Array([0x50, 0x4b, 3, 4, 255, 0, 128]);
+    const fetch = vi.spyOn(global, 'fetch').mockResolvedValue(new Response(original, { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } }));
+    const result = await new ChatGPTParser().readConversation();
+    const rows = (await buildJsonl(result.messages, { platform: 'chatgpt', url: window.location.href, exported_at: '2026-11-05' }, result.artifacts)).split('\n').map(row => JSON.parse(row));
+    const file = rows.find(row => row._artifact);
+    expect(file.title).toBe('results.xlsx');
+    expect(file.encoding).toBe('base64');
+    expect(Buffer.from(file.content, 'base64')).toEqual(Buffer.from(original));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe('https://chatgpt.com/generated');
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('keeps an explicitly empty assistant body', () => {
+    document.body.innerHTML = '<section data-turn="assistant" data-turn-id="empty"><div class="markdown"></div></section>';
+    const parser = new ChatGPTParser();
+    expect(parser.getMessageNodes().map(node => parser.parseNode(node))).toEqual([{ role: 'assistant', contentHtml: '' }]);
+  });
+
   // Reduced from the user's 2026-10-14 conversation: the image answer has
   // an assistant heading and a message ID, but no search-unit wrapper.
   it('keeps an image-only assistant answer between current text turns without duplicating either prompt', async () => {

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { inlineImages } from '../../src/content/converter';
 import { buildJsonl } from '../../src/content/serializer';
 import type { ParsedMessage, ExportMetadata, ArtifactData } from '../../src/content/parsers/interface';
 
@@ -11,6 +12,15 @@ vi.mock('../../src/content/converter', () => ({
 describe('buildJsonl', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('keeps downloaded HTML bytes verbatim instead of rewriting its images', async () => {
+    const source = '<!doctype html>\n<html><body><img src="/chart.png"></body></html>';
+    const jsonl = await buildJsonl([], { platform: 'chatgpt', url: 'https://chatgpt.com/c/test', exported_at: '2026-11-05' }, [
+      { title: 'original.html', version: 'file', mime_type: 'text/html', size_bytes: new TextEncoder().encode(source).length, content: source },
+    ]);
+    expect(JSON.parse(jsonl.split('\n')[1]).content).toBe(source);
+    expect(inlineImages).not.toHaveBeenCalled();
   });
 
   it('should serialize single message to JSONL', async () => {

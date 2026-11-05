@@ -52,8 +52,8 @@ export interface Conversation {
   project?: ProjectInfo | null;
 
   /**
-   * Documents the answers produced outside the message text: Claude's latest
-   * artifact, and files Claude or Grok wrote to the project and presented
+   * Documents and generated files produced outside the message text,
+   * including static rendered answers and dashboard captures.
    */
   artifacts?: ArtifactData[];
 
@@ -83,11 +83,17 @@ export interface ArtifactData {
   title: string;
   /**
    * "v<n>" counts the Claude artifact's source commands; "rendered" means a
-   * document-panel capture; "file" means the project file as it is stored now.
+   * document/panel capture; "file" means downloaded bytes or a project file
+   * as it is stored now.
    */
   version: string;
-  /** The document's source as it was written (Markdown, code, ...) */
+  /** The source text, or original file bytes when encoding is base64. */
   content: string;
+  /** Present only for binary or non-UTF-8 files. */
+  encoding?: 'base64';
+  /** Downloaded file media type and original byte length. */
+  mime_type?: string;
+  size_bytes?: number;
 }
 
 /**

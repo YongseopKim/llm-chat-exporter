@@ -73,16 +73,18 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
       const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
       try {
         if (!wasOpen) trigger.click();
-        let popup: HTMLElement | null = null;
+        let titles: string[] = [];
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
           const controls = trigger.getAttribute('aria-controls');
-          popup = controls ? document.getElementById(controls) : null;
-          if (popup?.querySelector('[data-d-component="pressable"]')) break;
+          const popup = controls ? document.getElementById(controls) : null;
+          const cards = Array.from(popup?.querySelectorAll<HTMLElement>('[data-d-component="pressable"]') || []);
+          titles = cards.map(card => normalize(card.querySelector('[data-d-weight="medium"]')?.textContent || ''));
+          // Popup shells can mount before their source titles. A card alone
+          // does not establish readiness; keep reading the current popup.
+          if (titles.length && titles.every(Boolean)) break;
           await new Promise(resolve => setTimeout(resolve, 25));
         }
-        const cards = Array.from(popup?.querySelectorAll<HTMLElement>('[data-d-component="pressable"]') || []);
-        const titles = cards.map(card => normalize(card.querySelector('[data-d-weight="medium"]')?.textContent || ''));
         if (!titles.length || titles.some(title => !title)) throw new Error('Source popup titles unavailable.');
         const matches = candidates.filter(group => group.length === titles.length
           && group.every((source, cardIndex) => normalize(source.title) === titles[cardIndex]));

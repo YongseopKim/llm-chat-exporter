@@ -541,3 +541,21 @@ as before, but accept URL variants identifying the same Wiley DOI and preserve
 all original URLs. Never resolve genuinely different documents by candidate
 order, title similarity, or a DOI-looking path on another host. Keep ambiguity
 warnings for those cases.
+
+### Generated Files and Dashboard Capture
+
+Generated file records can carry `encoding: "base64"`, `mime_type` and
+`size_bytes`. UTF-8 downloads keep exact text, including BOMs; binary and
+undecodable text keep original bytes. Preserve downloaded HTML verbatim.
+Only read download URLs actually exposed by the page; opaque file cards and
+unreadable sandbox paths must emit warnings instead of inventing private APIs.
+User-uploaded attachment contents remain excluded.
+
+Claude generated code file viewers can supply rendered Code text when download
+bytes are unavailable. Label that fallback `version: "rendered"` and warn.
+Restore the previous viewer and mode. Dashboard artifacts render directly at
+their artifact-specific `frame.claudeusercontent.com` origin with title
+`Dashboard`, rather than in a nested Docs editor. Preserve the current view as
+static HTML with layout, SVG and canvas content; do not execute its scripts or
+claim to preserve inactive interactive views. See
+`docs/conversation-capture-fix.md` for regression coverage and live-test limits.

@@ -301,10 +301,35 @@ describe('ClaudeParser', () => {
       } finally { vi.useRealTimers(); }
     });
 
-    it('ignores non-Markdown generated files', async () => {
+    it('reads a generated code file exactly from its Code viewer and restores Preview', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
-      global.document.body.innerHTML = '<div data-sheet-kind="pdf"><button data-testid="file-card-open" aria-label="View Other file"></button></div>';
-      expect((await parser.readConversation()).artifacts).toEqual([]);
+      document.body.innerHTML = `<button data-testid="file-card-open" aria-label="View Fetch crypto"></button>
+        <section><div data-pane-header><h2 title="Fetch crypto"></h2>
+        <div role="radiogroup" aria-label="File view mode"><button role="radio" aria-label="Code"></button><button role="radio" aria-label="Preview" aria-checked="true"></button></div></div>
+        <div id="wiggle-file-content"></div><button aria-label="Close"></button></section>`;
+      const source = '# Source\n\ndef fetch():\n    return "BTC"\n';
+      document.querySelector('[aria-label="Code"]')!.addEventListener('click', () => {
+        const pre = document.createElement('pre'); const code = document.createElement('code');
+        code.textContent = source; pre.append(code); document.querySelector('#wiggle-file-content')!.replaceChildren(pre);
+      });
+      const restore = vi.fn();
+      document.querySelector('[aria-label="Preview"]')!.addEventListener('click', restore);
+      const result = await parser.readConversation();
+      expect(result.artifacts).toContainEqual({ title: 'Fetch crypto', version: 'rendered', content: source });
+      expect(result.warnings).toContainEqual(expect.stringContaining('Code view'));
+      expect(restore).toHaveBeenCalledOnce();
+    });
+
+    it('reports unsupported file cards instead of silently omitting them', async () => {
+      vi.useFakeTimers();
+      try {
+        mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+        document.body.innerHTML = '<button data-testid="file-card-open" aria-label="View result.xlsx"></button>';
+        const pending = parser.readConversation();
+        await vi.advanceTimersByTimeAsync(10100);
+        const result = await pending;
+        expect(result.warnings).toContainEqual(expect.stringContaining('result.xlsx'));
+      } finally { vi.useRealTimers(); }
     });
 
     it('exports a Claude Docs frame card instead of silently omitting its document', async () => {
@@ -322,6 +347,17 @@ describe('ClaudeParser', () => {
       expect(artifact).toEqual({ title: 'Research report', version: 'rendered', content: '# Original research document\n\nComplete ending.\n\n[Evidence](https://example.org/report)' });
       expect(warnings).toContain('Claude: the document source was not available in the conversation API; exported the rendered Markdown document.');
       expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'READ_CLAUDE_DOC', artifactId: '22222222-2222-4222-8222-222222222222', title: 'Research report' });
+    });
+
+    it('keeps a Dashboard frame as HTML rather than flattening its chart into Markdown', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+      document.body.innerHTML = `<button data-testid="frame-card-open" aria-label="View Crypto backtest"></button>
+        <div role="region" aria-label="Artifact panel: Crypto backtest"><iframe src="/code/artifact/6397aa2c-16c9-4e9a-8143-da9a4201dc5d"></iframe></div>`;
+      const html = '<!doctype html><html><body><h1>Crypto backtest</h1><svg><path d="M1 1L9 9"/></svg></body></html>';
+      vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, html });
+      const result = await parser.readConversation();
+      expect(result.artifacts).toContainEqual({ title: 'Crypto backtest.html', version: 'rendered', content: html });
+      expect(result.warnings).toContain('Claude: the dashboard was exported as a static HTML snapshot of its current view.');
     });
 
     it('fails on inaccessible Claude Docs content and closes a panel it opened', async () => {

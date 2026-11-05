@@ -1,5 +1,68 @@
 /** Serialized by chrome.scripting: this function must be self-contained. */
 export function readClaudeDocFrame(artifactId: string, title: string): string | null {
+  // Dashboard artifacts render directly in their artifact-specific origin,
+  // unlike Docs' nested srcdoc editor. Keep the displayed state as static HTML.
+  if (document.location.origin === `https://${artifactId}.frame.claudeusercontent.com`
+      && document.title === 'Dashboard') {
+    const root = document.body;
+    if (!root || root.querySelector('iframe, .ProseMirror[role="textbox"]')
+        || /Claude is working|Claude is generating/i.test(root.textContent || '')
+        || root.querySelector('[aria-busy="true"], [role="progressbar"]')
+        || !(root.textContent?.trim() || root.querySelector('svg,canvas,img'))) return null;
+    const copy = root.cloneNode(true) as HTMLElement;
+    const originals = [root, ...Array.from(root.querySelectorAll('*'))];
+    const copies = [copy, ...Array.from(copy.querySelectorAll('*'))];
+    const properties = ['display', 'position', 'top', 'right', 'bottom', 'left',
+      'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height',
+      'margin', 'padding', 'box-sizing', 'background-color', 'color', 'font-family',
+      'font-size', 'font-weight', 'font-style', 'line-height', 'text-align', 'white-space',
+      'border', 'border-radius', 'flex', 'flex-direction', 'flex-wrap', 'align-items',
+      'justify-content', 'gap', 'grid-template-columns', 'grid-template-rows',
+      'grid-column', 'grid-row', 'fill', 'stroke', 'stroke-width', 'opacity',
+      'text-anchor', 'dominant-baseline', 'visibility', 'overflow', 'transform'];
+    originals.forEach((element, index) => {
+      const target = copies[index] as HTMLElement;
+      target.removeAttribute('class');
+      target.removeAttribute('style');
+      const style = window.getComputedStyle(element);
+      for (const property of properties) {
+        const value = style.getPropertyValue(property);
+        if (value && !/url\s*\(/i.test(value)) target.style.setProperty(property, value);
+      }
+      for (const attr of Array.from(target.attributes)) {
+        if (/^on/i.test(attr.name) || /^(?:javascript|vbscript):/i.test(attr.value.trim())) target.removeAttribute(attr.name);
+      }
+      if (element.tagName === 'CANVAS') {
+        const image = document.createElement('img');
+        image.src = (element as HTMLCanvasElement).toDataURL('image/png');
+        image.alt = element.getAttribute('aria-label') || 'Dashboard chart';
+        image.setAttribute('style', target.getAttribute('style') || '');
+        target.replaceWith(image);
+      } else if (element.tagName === 'IMG') {
+        target.setAttribute('src', (element as HTMLImageElement).src);
+      } else if (element.tagName === 'A') {
+        const href = (element as HTMLAnchorElement).getAttribute('href');
+        if (href && !href.startsWith('#') && !/^(?:javascript|vbscript):/i.test(href.trim())) {
+          target.setAttribute('href', (element as HTMLAnchorElement).href);
+        }
+      } else if (element.tagName === 'INPUT') {
+        const input = element as HTMLInputElement;
+        target.setAttribute('value', input.value);
+        target.toggleAttribute('checked', input.checked);
+      } else if (element.tagName === 'TEXTAREA') {
+        target.textContent = (element as HTMLTextAreaElement).value;
+      } else if (element.tagName === 'OPTION') {
+        target.toggleAttribute('selected', (element as HTMLOptionElement).selected);
+      }
+      if (/^(BUTTON|INPUT|TEXTAREA|SELECT)$/.test(element.tagName)) target.setAttribute('disabled', '');
+    });
+    copy.querySelectorAll('script,iframe,object,embed,link,style,base,meta').forEach(node => node.remove());
+    const shell = document.implementation.createHTMLDocument(title);
+    shell.head.innerHTML = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; form-action \'none\'; base-uri \'none\'">';
+    shell.title = title;
+    shell.documentElement.replaceChild(copy, shell.body);
+    return '<!doctype html>\n' + shell.documentElement.outerHTML;
+  }
   // Claude Docs renders its editor inside an opaque-origin srcdoc frame.
   // ancestorOrigins identifies the containing artifact even when referrer is empty.
   if (document.location.ancestorOrigins?.[0] !== `https://${artifactId}.frame.claudeusercontent.com`) {
@@ -65,12 +128,17 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
     throw new Error('Claude: invalid document frame request.');
   }
   const deadline = Date.now() + 10000;
+  let previousDashboard: string | undefined;
   do {
     const results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true }, func: readClaudeDocFrame, args: [artifactId, title],
     });
     const bodies = results.flatMap(({ result }) => typeof result === 'string' && result.trim() ? [result] : []);
-    if (bodies.length === 1) return bodies[0];
+    if (bodies.length === 1) {
+      const body = bodies[0];
+      if (!/^<!doctype html>/i.test(body) || body === previousDashboard) return body;
+      previousDashboard = body;
+    } else previousDashboard = undefined;
     if (bodies.length > 1) throw new Error('Claude: multiple matching document editors are open.');
     await new Promise(resolve => setTimeout(resolve, 100));
   } while (Date.now() < deadline);

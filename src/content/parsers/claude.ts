@@ -43,6 +43,7 @@ import { htmlToMarkdown } from '../converter';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
 import { readClaudeVisualizations } from './claude-visualizations';
+import { generatedFiles, readGeneratedFile } from './generated-files';
 
 const HOSTNAME = 'claude.ai';
 
@@ -371,6 +372,8 @@ function assistantMarkdown(
  * Claude platform parser
  */
 export class ClaudeParser implements ChatParser {
+  private renderedDashboard?: ArtifactData;
+
   canHandle(hostname: string): boolean {
     return hostname !== '' && hostname.toLowerCase().includes(HOSTNAME);
   }
@@ -385,6 +388,7 @@ export class ClaudeParser implements ChatParser {
       throw new Error('Claude: open a conversation (claude.ai/chat/...) before exporting.');
     }
 
+    this.renderedDashboard = undefined;
     const { org, conversation } = await this.fetchConversation(conversationId);
     const artifacts = new ArtifactHistory();
     const projectFiles: ProjectFile[] = [];
@@ -405,7 +409,7 @@ export class ClaudeParser implements ChatParser {
       const rendered = await this.readRenderedDocument();
       if (rendered) {
         artifact = rendered;
-        warnings.push('Claude: the document source was not available in the conversation API; exported the rendered Markdown document.');
+        if (!this.renderedDashboard) warnings.push('Claude: the document source was not available in the conversation API; exported the rendered Markdown document.');
       } else if (artifact) {
         throw new Error('Claude: the artifact source is empty and its document could not be read.');
       }
@@ -417,13 +421,43 @@ export class ClaudeParser implements ChatParser {
       }
     }
 
+    // TypeScript does not track the state assigned by readRenderedDocument.
+    const dashboard = this.renderedDashboard as ArtifactData | undefined;
+    if (dashboard) {
+      const title = dashboard.title.replace(/\.html$/i, '');
+      const marker = `[Artifact: ${dashboard.title}]`;
+      const target = messages.find(message => message.role === 'assistant' && message.contentMarkdown?.includes(`[Artifact: ${title}]`));
+      if (target) target.contentMarkdown += `\n\n${marker}`;
+      warnings.push('Claude: the dashboard was exported as a static HTML snapshot of its current view.');
+    }
+
+    const uploaded = new Set(branch.filter(message => message.sender === 'human')
+      .flatMap(message => [...(message.files || []), ...(message.attachments || [])])
+      .map(file => file.file_name));
+    const generated: ArtifactData[] = [];
+    for (const card of document.querySelectorAll<HTMLButtonElement>('[data-testid="file-card-open"]')) {
+      const title = card.getAttribute('aria-label')?.replace(/^View /, '').trim();
+      if (!title || uploaded.has(title) || card.closest('[data-testid="user-message"], [data-sheet-kind="markdown"]')) continue;
+      try {
+        const file = await this.readRenderedDocument(undefined, card);
+        if (file) {
+          generated.push(file);
+          if (file.version === 'rendered') warnings.push(`Claude: exported "${title}" from its Code view; original download bytes were unavailable.`);
+        }
+      } catch (error) {
+        warnings.push(`Claude: could not export generated file "${title}": ${(error as Error).message}`);
+      }
+    }
+
     return {
       messages,
       title: conversation.name || undefined,
       project: await this.readProject(org, conversation.project_uuid),
       artifacts: [
         ...visualizations.artifacts,
+        ...generated,
         ...(artifact ? [artifact] : []),
+        ...(dashboard && dashboard !== artifact ? [dashboard] : []),
         ...(await this.readProjectFiles(org, conversation.project_uuid, projectFiles, warnings)),
       ],
       warnings,
@@ -467,10 +501,11 @@ export class ClaudeParser implements ChatParser {
   }
 
   /** Read missing document content or sources; keep API message and code text. */
-  private async readRenderedDocument(existing?: ArtifactData): Promise<ArtifactData | null> {
+  private async readRenderedDocument(existing?: ArtifactData, requestedFile?: HTMLButtonElement): Promise<ArtifactData | null> {
     const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="artifact-card-open"], [data-testid="frame-card-open"], [data-sheet-kind="markdown"] [data-testid="file-card-open"]'));
     const cardTitle = (card: Element) => card.getAttribute('aria-label')?.replace(/^View /, '').trim();
-    const card = existing ? cards.find(candidate => cardTitle(candidate) === existing.title) : cards[cards.length - 1];
+    if (requestedFile && !cards.includes(requestedFile)) cards.push(requestedFile);
+    const card = requestedFile || (existing ? cards.find(candidate => cardTitle(candidate) === existing.title) : cards[cards.length - 1]);
     if (!card) return null;
     const title = cardTitle(card);
     if (!title) throw new Error('Claude: the document card has no title.');
@@ -501,8 +536,23 @@ export class ClaudeParser implements ChatParser {
       let body: Element;
       if (isFile) {
         const panel = await waitForDom(matchingPanel, 10000).catch(() => {
-          throw new Error(`Claude: could not open the Markdown file panel "${title}". Open its file card and export again.`);
+          throw new Error(`Claude: could not open the ${requestedFile ? 'generated' : 'Markdown'} file panel "${title}". Open its file card and export again.`);
         });
+        if (requestedFile) {
+          const links = generatedFiles(panel as HTMLElement).filter(file => file.link);
+          for (const file of links) {
+            try { return await readGeneratedFile(file, 'Claude'); } catch { /* Try the displayed source below. */ }
+          }
+          const code = panel.querySelector<HTMLElement>('[role="radio"][aria-label="Code"]');
+          if (!code) throw new Error('no readable download URL or Code view is exposed.');
+          code.click();
+          const content = await waitForDom(() => {
+            const viewer = matchingPanel()?.querySelector('#wiggle-file-content');
+            return viewer?.querySelector('pre code') || viewer?.querySelector('textarea') || viewer?.querySelector('pre') || null;
+          }, 10000);
+          return { title, version: 'rendered', content: content.tagName === 'TEXTAREA'
+            ? (content as HTMLTextAreaElement).value : content.textContent || '' };
+        }
         panel.querySelector<HTMLElement>('[role="radio"][aria-label="Preview"]')?.click();
         body = await waitForDom(() => {
           const content = matchingPanel()?.querySelector('#wiggle-file-content .standard-markdown');
@@ -516,6 +566,11 @@ export class ClaudeParser implements ChatParser {
         const response = await chrome.runtime.sendMessage({ type: 'READ_CLAUDE_DOC', artifactId, title });
         if (!response?.success || typeof response.html !== 'string' || !response.html.trim()) {
           throw new Error(response?.error || `Claude: the document "${title}" is empty or inaccessible.`);
+        }
+        if (/^<!doctype html>/i.test(response.html)) {
+          const dashboard = { title: `${title}.html`, version: 'rendered', content: response.html };
+          this.renderedDashboard = dashboard;
+          return existing || dashboard;
         }
         body = new DOMParser().parseFromString(response.html, 'text/html').body;
       } else {
@@ -540,10 +595,13 @@ export class ClaudeParser implements ChatParser {
           || document.querySelector<HTMLButtonElement>('button[aria-label="Close artifact"]');
         close?.click();
       } else if (panelLabel(matchingPanel()) !== initialLabel) {
-        cards.find(candidate => `Artifact panel: ${candidate.getAttribute('aria-label')?.replace(/^View /, '')}` === initialLabel)?.click();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="artifact-card-open"], [data-testid="frame-card-open"], [data-testid="file-card-open"]'))
+          .find(candidate => `Artifact panel: ${candidate.getAttribute('aria-label')?.replace(/^View /, '')}` === initialLabel)?.click();
       }
-      if (isFile && initialMode === 'Code' && panelLabel(filePanel()) === initialLabel) {
-        filePanel()?.querySelector<HTMLElement>('[role="radio"][aria-label="Code"]')?.click();
+      if (isFile && initialMode && panelLabel(filePanel()) === initialLabel) {
+        const mode = Array.from(filePanel()?.querySelectorAll<HTMLElement>('[role="radio"]') || [])
+          .find(control => control.getAttribute('aria-label') === initialMode);
+        mode?.click();
       }
     }
   }

@@ -25,6 +25,7 @@ import type { ProjectInfo, Conversation, ArtifactData } from './interface';
 import type { RichSources } from '../../chatgpt-rich-sources';
 import { inlineImages } from '../converter';
 import { DIL_SELECTOR, normalizeDil, captureDilHtml } from './chatgpt-dil';
+import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename } from './generated-files';
 
 /**
  * Matches ChatGPT project chat URLs. The trailing name slug is optional —
@@ -96,18 +97,25 @@ export class ChatGPTParser extends BaseParser {
   protected override getNodesWithFallback(): HTMLElement[] {
     const root = this.getConversationRoot();
     const { primary, fallbacks = [] } = this.selectors.messages;
-    let messages: HTMLElement[] = [];
+    const messages: HTMLElement[] = [];
+    // A conversation may mix legacy turns and current search-unit wrappers.
+    // Collect every configured shape, keeping an enclosing turn only once.
     for (const selector of [primary, ...fallbacks]) {
       if (!selector) continue;
-      const nodes = Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(node => this.isRendered(node));
-      if (nodes.length) { messages = nodes; break; }
+      for (const node of root.querySelectorAll<HTMLElement>(selector)) {
+        if (!this.isRendered(node) || messages.some(message => message.contains(node))) continue;
+        if (messages.some(message => node.contains(message))) continue;
+        messages.push(node);
+      }
     }
-    // Current generated answers have an assistant heading but no search-unit
-    // wrapper. Keep the heading's own answer container, never the whole pair.
-    for (const heading of root.querySelectorAll('[data-conversation-role="assistant"]')) {
-      const answer = heading.parentElement;
-      if (!answer || !this.isRendered(answer) || !answer.querySelector('[data-testid="generated-image-preview"] img[src]')) continue;
-      if (!messages.some(node => node.contains(answer) || answer.contains(node))) messages.push(answer);
+    // Attachment-only prompts and empty/image answers can lack a search unit.
+    // Use the heading's own container, never its enclosing user/answer pair.
+    for (const heading of root.querySelectorAll('[data-conversation-role="user"], [data-conversation-role="assistant"]')) {
+      const message = heading.parentElement;
+      if (!message || !this.isRendered(message)) continue;
+      const roles = new Set(Array.from(message.querySelectorAll('[data-conversation-role]'), el => el.getAttribute('data-conversation-role')));
+      if (roles.size !== 1) continue;
+      if (!messages.some(node => node.contains(message) || message.contains(node))) messages.push(message);
     }
     return messages.sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   }
@@ -124,13 +132,13 @@ export class ChatGPTParser extends BaseParser {
 
   private readonly renderedAnswers = new Map<string, ArtifactData>();
   private readonly renderedSignatures = new Map<string, string>();
+  private readonly fileArtifacts = new Map<string, ArtifactData>();
+  private readonly attemptedFiles = new Set<string>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
 
   override async readConversation(): Promise<Conversation> {
     const conversation = await super.readConversation();
-    if (this.renderedAnswers.size) {
-      conversation.artifacts = Array.from(this.renderedAnswers.values());
-    }
+    conversation.artifacts = [...this.renderedAnswers.values(), ...this.fileArtifacts.values()];
     return conversation;
   }
 
@@ -153,7 +161,8 @@ export class ChatGPTParser extends BaseParser {
 
   /** The current DOM stores each message's role at the end of its unit key. */
   protected override extractRole(node: HTMLElement): 'user' | 'assistant' {
-    if (node.querySelector('[data-conversation-role="assistant"]') && node.querySelector('[data-testid="generated-image-preview"]')) return 'assistant';
+    const headingRole = node.querySelector('[data-conversation-role]')?.getAttribute('data-conversation-role');
+    if (headingRole === 'user' || headingRole === 'assistant') return headingRole;
     const unitKey = node.getAttribute('data-content-search-unit-key');
     if (unitKey) {
       const role = unitKey.match(/:(user|assistant)$/)?.[1];
@@ -175,6 +184,8 @@ export class ChatGPTParser extends BaseParser {
     this.renderedAnswers.clear();
     this.renderedSignatures.clear();
     this.imageCache.clear();
+    this.fileArtifacts.clear();
+    this.attemptedFiles.clear();
     this.richSources.clear();
     this.order = [];
     this.citationSources.clear();
@@ -355,6 +366,16 @@ export class ChatGPTParser extends BaseParser {
       if (snapshot.querySelector('img[src^="blob:"]')) {
         snapshot.innerHTML = await inlineImages(snapshot.innerHTML, { cache: this.imageCache, warnings: this.loadingWarnings });
       }
+      const files = this.extractRole(node) === 'assistant' ? generatedFiles(node) : [];
+      for (const file of files) {
+        const fileKey = `${key}:${file.title}:${file.link?.href || ''}`;
+        if (this.attemptedFiles.has(fileKey)) continue;
+        this.attemptedFiles.add(fileKey);
+        try { this.fileArtifacts.set(fileKey, await readGeneratedFile(file, 'ChatGPT')); }
+        catch (error) { this.loadingWarnings.push(`ChatGPT: could not export generated file "${file.title}": ${(error as Error).message}`); }
+      }
+      const fileMarkers = files.length ? fileMarkersHtml(files, node.ownerDocument) : '';
+      if (fileMarkers) snapshot.insertAdjacentHTML('beforeend', fileMarkers);
       const richAnswers = Array.from(node.querySelectorAll<HTMLElement>(DIL_SELECTOR));
       for (const [index, rich] of richAnswers.entries()) {
         const id = rich.getAttribute('data-dil-message-id') || `${key}-${index}`;
@@ -374,10 +395,11 @@ export class ChatGPTParser extends BaseParser {
           ancestors.push(`${parent.className}:${parent.getAttribute('style')}:${parent.getAttribute('data-theme')}`);
         }
         const signature = JSON.stringify([rich.outerHTML, rich.getBoundingClientRect().width,
-          ancestors, this.richSources.get(id)?.groups]);
+          ancestors, this.richSources.get(id)?.groups, fileMarkers]);
         if (this.renderedSignatures.get(id) !== signature) {
           const artifactDoc = new DOMParser().parseFromString(captureDilHtml(rich), 'text/html');
           applySources(artifactDoc.body);
+          if (fileMarkers) artifactDoc.body.insertAdjacentHTML('beforeend', fileMarkers);
           this.renderedAnswers.set(id, { title, version: 'rendered', content: '<!DOCTYPE html>\n' + artifactDoc.documentElement.outerHTML });
           this.renderedSignatures.set(id, signature);
         }
@@ -458,6 +480,14 @@ export class ChatGPTParser extends BaseParser {
       return turnKey && unit ? `turn:${turnKey}:unit:${unit}` : null;
     }
 
+    const heading = node.querySelector('[data-conversation-role]');
+    const pair = node.closest('[data-turn-key]')?.getAttribute('data-turn-key');
+    if (heading && pair) {
+      const role = this.extractRole(node);
+      const id = node.querySelector('[data-chatgpt-search-message-ids]')?.getAttribute('data-chatgpt-search-message-ids')?.trim();
+      return id ? `message:${id}` : `turn:${pair}:heading:${role}`;
+    }
+
     const id = node.closest('[data-turn-id]')?.getAttribute('data-turn-id')?.trim();
     if (id) {
       return `id:${id}`;
@@ -497,7 +527,8 @@ export class ChatGPTParser extends BaseParser {
    * @protected
    */
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
-    const parts = [this.extractAttachmentsHtml(node), this.extractBodyHtml(node, role)].filter(
+    const parts = [role === 'user' ? this.extractAttachmentsHtml(node) : '', this.extractBodyHtml(node, role),
+      ...Array.from(node.querySelectorAll('[data-export-generated-files]'), section => section.outerHTML)].filter(
       (part) => part !== ''
     );
 
@@ -544,19 +575,20 @@ export class ChatGPTParser extends BaseParser {
       return '';
     }
 
-    const tiles = new Set<Element>();
+    const tiles = new Map<Element, string>();
     node.querySelectorAll(selector).forEach((marker) => {
       const tile = marker.closest('[aria-label]');
-      if (tile) {
-        tiles.add(tile);
-      }
+      const name = tile?.getAttribute('aria-label')?.trim();
+      if (tile && name) tiles.set(tile, name);
     });
 
-    return Array.from(tiles)
-      .map((tile) =>
-        this.buildAttachmentPlaceholder((tile.getAttribute('aria-label') || '').trim())
-      )
-      .join('\n');
+    // Some preview controls expose the filename without a library icon.
+    node.querySelectorAll('button, [role="button"], [role="link"]').forEach(button => {
+      const name = displayedFilename(button);
+      if (name && !Array.from(tiles.keys()).some(tile => tile.contains(button))) tiles.set(button, name);
+    });
+
+    return Array.from(tiles.values()).map(name => this.buildAttachmentPlaceholder(name)).join('\n');
   }
 
   /**
@@ -571,7 +603,9 @@ export class ChatGPTParser extends BaseParser {
    * @private
    */
   private hasExportableContent(node: HTMLElement): boolean {
-    if (node.querySelector('img[src]')) {
+    if (node.querySelector('img[src]') || node.querySelector(this.selectors.content.assistant)
+        || node.matches('[data-content-search-unit-key], [data-message-author-role]')
+        || node.querySelector('[data-chatgpt-search-message-ids]')) {
       return true;
     }
 
