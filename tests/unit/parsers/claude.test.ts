@@ -301,6 +301,22 @@ describe('ClaudeParser', () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it('downloads a generated file directly from its card without requiring a Code/Preview viewer', async () => {
+      vi.useFakeTimers();
+      try {
+        mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+        document.body.innerHTML = '<div><button data-testid="file-card-open" aria-label="View Fetch crypto"></button><button aria-label="Download Fetch crypto"></button></div>';
+        vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, download: {
+          title: 'fetch_crypto.py', base64: 'cHJpbnQoMSkK', mime_type: 'text/x-python', size_bytes: 9,
+        } });
+        const pending = parser.readConversation();
+        await vi.advanceTimersByTimeAsync(10100);
+        const result = await pending;
+        expect(result.artifacts).toContainEqual(expect.objectContaining({ title: 'fetch_crypto.py', version: 'file', content: 'print(1)\n' }));
+        expect(result.warnings).toEqual([]);
+      } finally { vi.useRealTimers(); }
+    });
+
     it('reads a generated code file exactly from its Code viewer and restores Preview', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       document.body.innerHTML = `<button data-testid="file-card-open" aria-label="View Fetch crypto"></button>

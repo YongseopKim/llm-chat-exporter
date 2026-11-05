@@ -547,15 +547,34 @@ warnings for those cases.
 Generated file records can carry `encoding: "base64"`, `mime_type` and
 `size_bytes`. UTF-8 downloads keep exact text, including BOMs; binary and
 undecodable text keep original bytes. Preserve downloaded HTML verbatim.
-Only read download URLs actually exposed by the page; opaque file cards and
-unreadable sandbox paths must emit warnings instead of inventing private APIs.
+Only read download URLs actually supplied by the page. For opaque file cards,
+use the matching native download control in MAIN, briefly capturing the URL or
+Blob emitted by its handler. Restore anchor/open/object-URL APIs and focus on
+success and failure. Never guess private file APIs. Keep warnings when neither
+a download nor a source viewer is readable.
 User-uploaded attachment contents remain excluded.
 
 Claude generated code file viewers can supply rendered Code text when download
 bytes are unavailable. Label that fallback `version: "rendered"` and warn.
-Restore the previous viewer and mode. Dashboard artifacts render directly at
-their artifact-specific `frame.claudeusercontent.com` origin with title
-`Dashboard`, rather than in a nested Docs editor. Preserve the current view as
-static HTML with layout, SVG and canvas content; do not execute its scripts or
-claim to preserve inactive interactive views. See
+Restore the previous viewer and mode. Dashboard capture matches the exact
+artifact origin or its ancestor chain, including nested opaque frames. Do not
+require a fixed document title. Ignore script-only bootstraps and hidden
+support frames, and leave visible frame containers to their rendered children.
+Preserve the current view as static HTML with layout, SVG and canvas content;
+do not execute its scripts or claim to preserve inactive interactive views. See
 `docs/conversation-capture-fix.md` for regression coverage and live-test limits.
+
+
+### Export Follow-up Regressions
+
+Gemini response wrappers contain accessibility labels and thinking. Read the
+answer's `message-content .markdown` when available. Remove prompt summary
+labels outside `.query-text-line` without deduplicating actual repeated text.
+Surf user avatars sit outside the prompt Markdown; exclude those controls while
+preserving prompt images. `images.asksurf.ai` is Surf's image CDN and may only
+be read for the Surf top-level conversation, without cookies or redirects.
+
+Rich source dialogs may lack `aria-controls`, or use a title without the old
+font-weight attribute. Prefer linked popups; otherwise require a unique newly
+opened dialog. Match full exact titles to this answer's API groups, preserving
+ordered-group and ambiguity checks. Never use title similarity or API order.

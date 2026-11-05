@@ -2,7 +2,7 @@
 export function isRemoteImageUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return ['https://images.openai.com', 'https://assets.grok.com'].includes(url.origin) && !url.username && !url.password;
+    return ['https://images.openai.com', 'https://assets.grok.com', 'https://images.asksurf.ai'].includes(url.origin) && !url.username && !url.password;
   } catch {
     return false;
   }
@@ -13,7 +13,7 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** Serialized into MAIN for the Grok fallback; keep runtime dependencies local. */
 export async function readRemoteImage(url: string, fromGrokPage = false): Promise<string> {
   const parsed = new URL(url);
-  if (!['https://images.openai.com', 'https://assets.grok.com'].includes(parsed.origin) || parsed.username || parsed.password) {
+  if (!['https://images.openai.com', 'https://assets.grok.com', 'https://images.asksurf.ai'].includes(parsed.origin) || parsed.username || parsed.password) {
     throw new Error('Unsupported external image origin');
   }
   if (fromGrokPage && (document.location.origin !== 'https://grok.com' || parsed.origin !== 'https://assets.grok.com'
@@ -71,8 +71,8 @@ export async function handleImageRequest(url: unknown, sender: chrome.runtime.Me
       || !sender.url || !sender.tab.url
       || new URL(sender.url).origin !== new URL(sender.tab.url).origin
       || !isRemoteImageUrl(url)
-      || ({ 'https://chatgpt.com': 'https://images.openai.com', 'https://grok.com': 'https://assets.grok.com' } as Record<string, string>)[new URL(sender.url).origin] !== new URL(url).origin) {
-    throw new Error('Images must be requested by the matching ChatGPT or Grok conversation');
+      || ({ 'https://chatgpt.com': 'https://images.openai.com', 'https://grok.com': 'https://assets.grok.com', 'https://asksurf.ai': 'https://images.asksurf.ai' } as Record<string, string>)[new URL(sender.url).origin] !== new URL(url).origin) {
+    throw new Error('Images must be requested by the matching ChatGPT, Grok or Surf conversation');
   }
   try {
     return await readRemoteImage(url);

@@ -13,6 +13,9 @@ export class SurfParser extends BaseParser {
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
     if (role === 'assistant') return reportHtml(node);
     const copy = node.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('img[alt="User"]').forEach(image => {
+      if (!image.closest('[data-markdown-renderer]')) image.remove();
+    });
     const files: string[] = [];
     copy.querySelectorAll<HTMLElement>('[title]').forEach(tile => {
       const name = tile.getAttribute('title') || '';
@@ -24,7 +27,7 @@ export class SurfParser extends BaseParser {
       }
     });
     const body = reportHtml(copy);
-    return [...files, ...(copy.textContent?.trim() ? [body] : [])].join('\n');
+    return [...files, ...(copy.textContent?.trim() || copy.querySelector('img[src]') ? [body] : [])].join('\n');
   }
 
   override isGenerating(): boolean {

@@ -28,6 +28,16 @@ describe('external image reader', () => {
     expect(chrome.scripting.executeScript).toHaveBeenCalledWith(expect.objectContaining({ target: { tabId: 8 }, world: 'MAIN', args: [image, true] }));
   });
 
+  it('embeds Surf CDN images without cookies, only for the Surf conversation', async () => {
+    const image = 'https://images.asksurf.ai/proxy/coin.png';
+    const surf = { tab: { id: 9, url: 'https://asksurf.ai/chat/test' }, url: 'https://asksurf.ai/chat/test', frameId: 0 } as chrome.runtime.MessageSender;
+    const fetch = vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await handleImageRequest(image, surf)).toBe('data:image/png;base64,AQID');
+    expect(fetch).toHaveBeenCalledWith(image, expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
+    await expect(handleImageRequest(image, sender)).rejects.toThrow();
+  });
+
   it('reads actual response bytes without cookies or redirects', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }));
     vi.stubGlobal('fetch', fetchMock);

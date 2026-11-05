@@ -132,3 +132,23 @@ it('waits for source titles when popup cards mount before their content', async 
   expect(await readRichSources('answer')).toEqual({ groups: [[release, statement]], warnings: [] });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
 });
+
+it('reads a newly opened dialog without aria-controls and matches exact unstyled card titles', async () => {
+  const { trigger, cardClick } = fixture();
+  document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><p>Unrelated open panel</p></div>');
+  trigger.onclick = () => {
+    const old = document.getElementById('actual-popup');
+    if (old) { old.remove(); trigger.setAttribute('aria-expanded', 'false'); return; }
+    trigger.setAttribute('aria-expanded', 'true');
+    const popup = document.createElement('div'); popup.id = 'actual-popup'; popup.setAttribute('role', 'dialog');
+    for (const source of [release, statement]) {
+      const card = document.createElement('button'); card.dataset.dComponent = 'pressable';
+      card.innerHTML = `<span><strong>${source.title}</strong></span><small>Publisher</small>`;
+      card.onclick = cardClick; popup.append(card);
+    }
+    document.body.append(popup);
+  };
+  expect(await readRichSources('answer')).toEqual({ groups: [[release, statement]], warnings: [] });
+  expect(cardClick).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toBe('Unrelated open panel');
+});

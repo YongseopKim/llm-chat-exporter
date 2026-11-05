@@ -1,14 +1,22 @@
 /** Serialized by chrome.scripting: this function must be self-contained. */
 export function readClaudeDocFrame(artifactId: string, title: string): string | null {
-  // Dashboard artifacts render directly in their artifact-specific origin,
-  // unlike Docs' nested srcdoc editor. Keep the displayed state as static HTML.
-  if (document.location.origin === `https://${artifactId}.frame.claudeusercontent.com`
-      && document.title === 'Dashboard') {
+  const artifactOrigin = `https://${artifactId}.frame.claudeusercontent.com`;
+  const belongsToArtifact = document.location.origin === artifactOrigin
+    || Array.from(document.location.ancestorOrigins || []).includes(artifactOrigin);
+  // Runtime dashboards can render in a nested opaque-origin frame and can
+  // change their document title. Artifact ancestry identifies the document.
+  if (belongsToArtifact && !document.querySelector('.ProseMirror[role="textbox"]')) {
     const root = document.body;
-    if (!root || root.querySelector('iframe, .ProseMirror[role="textbox"]')
-        || /Claude is working|Claude is generating/i.test(root.textContent || '')
+    if (!root) return null;
+    const frames = Array.from(root.querySelectorAll('iframe')).filter(frame => {
+      const style = window.getComputedStyle(frame);
+      return !frame.hidden && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    const probe = root.cloneNode(true) as HTMLElement;
+    probe.querySelectorAll('script,style,iframe,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
+    if (frames.length || /Claude is working|Claude is generating/i.test(probe.textContent || '')
         || root.querySelector('[aria-busy="true"], [role="progressbar"]')
-        || !(root.textContent?.trim() || root.querySelector('svg,canvas,img'))) return null;
+        || !(probe.textContent?.trim() || probe.querySelector('svg,canvas,img'))) return null;
     const copy = root.cloneNode(true) as HTMLElement;
     const originals = [root, ...Array.from(root.querySelectorAll('*'))];
     const copies = [copy, ...Array.from(copy.querySelectorAll('*'))];

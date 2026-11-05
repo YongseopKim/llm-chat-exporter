@@ -71,15 +71,28 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
         continue;
       }
       const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
+      const originalDialogs = new Set(document.querySelectorAll('[role="dialog"]'));
+      const knownTitles = new Set(candidates.flatMap(group => group.map(source => normalize(source.title))));
       try {
         if (!wasOpen) trigger.click();
         let titles: string[] = [];
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
-          const controls = trigger.getAttribute('aria-controls');
-          const popup = controls ? document.getElementById(controls) : null;
+          const controls = (trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+          const linked = controls.map(id => document.getElementById(id)).filter((node): node is HTMLElement => !!node);
+          const opened = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(node => {
+            const style = window.getComputedStyle(node);
+            return !node.hidden && style.display !== 'none' && style.visibility !== 'hidden'
+              && (!originalDialogs.has(node) || (wasOpen && originalDialogs.size === 1));
+          });
+          const popups = linked.length ? linked : opened;
+          const popup = popups.length === 1 ? popups[0] : null;
           const cards = Array.from(popup?.querySelectorAll<HTMLElement>('[data-d-component="pressable"]') || []);
-          titles = cards.map(card => normalize(card.querySelector('[data-d-weight="medium"]')?.textContent || ''));
+          titles = cards.map(card => {
+            const exact = new Set([card, ...Array.from(card.querySelectorAll('*'))]
+              .map(node => normalize(node.textContent || '')).filter(text => knownTitles.has(text)));
+            return exact.size === 1 ? [...exact][0] : '';
+          });
           // Popup shells can mount before their source titles. A card alone
           // does not establish readiness; keep reading the current popup.
           if (titles.length && titles.every(Boolean)) break;

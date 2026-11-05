@@ -37,6 +37,20 @@ export class GeminiParser extends BaseParser {
     super('gemini');
   }
 
+  protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
+    // The response wrapper also contains its accessible label and thoughts.
+    const body = role === 'assistant' ? node.querySelector('message-content .markdown') : null;
+    if (body) return reportHtml(body);
+    const copy = node.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts').forEach(ui => ui.remove());
+    if (role === 'user' && copy.querySelector('.query-text-line')) {
+      copy.querySelectorAll('h5').forEach(heading => {
+        if (!heading.closest('.query-text-line, .markdown') && /^(?:말씀하신 내용|You said)(?:\s|$)/i.test(heading.textContent?.trim() || '')) heading.remove();
+      });
+    }
+    return super.extractContent(copy, role);
+  }
+
   override async readConversation(): Promise<Conversation> {
     const conversation = await super.readConversation();
     if (!document.querySelector('deep-research-confirmation-widget, deep-research-immersive-panel')) return conversation;

@@ -43,7 +43,7 @@ import { htmlToMarkdown } from '../converter';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
 import { readClaudeVisualizations } from './claude-visualizations';
-import { generatedFiles, readGeneratedFile } from './generated-files';
+import { generatedFiles, readGeneratedFile, downloadControl, fileCardDownload } from './generated-files';
 
 const HOSTNAME = 'claude.ai';
 
@@ -439,7 +439,13 @@ export class ClaudeParser implements ChatParser {
       const title = card.getAttribute('aria-label')?.replace(/^View /, '').trim();
       if (!title || uploaded.has(title) || card.closest('[data-testid="user-message"], [data-sheet-kind="markdown"]')) continue;
       try {
-        const file = await this.readRenderedDocument(undefined, card);
+        const control = fileCardDownload(card, document.body, title);
+        let file: ArtifactData | null = null;
+        if (control) {
+          try { file = await readGeneratedFile({ title, control }, 'Claude'); }
+          catch { /* A text file may still have a readable Code viewer. */ }
+        }
+        file ||= await this.readRenderedDocument(undefined, card, !!control);
         if (file) {
           generated.push(file);
           if (file.version === 'rendered') warnings.push(`Claude: exported "${title}" from its Code view; original download bytes were unavailable.`);
@@ -501,7 +507,7 @@ export class ClaudeParser implements ChatParser {
   }
 
   /** Read missing document content or sources; keep API message and code text. */
-  private async readRenderedDocument(existing?: ArtifactData, requestedFile?: HTMLButtonElement): Promise<ArtifactData | null> {
+  private async readRenderedDocument(existing?: ArtifactData, requestedFile?: HTMLButtonElement, skipDownload = false): Promise<ArtifactData | null> {
     const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="artifact-card-open"], [data-testid="frame-card-open"], [data-sheet-kind="markdown"] [data-testid="file-card-open"]'));
     const cardTitle = (card: Element) => card.getAttribute('aria-label')?.replace(/^View /, '').trim();
     if (requestedFile && !cards.includes(requestedFile)) cards.push(requestedFile);
@@ -539,7 +545,9 @@ export class ClaudeParser implements ChatParser {
           throw new Error(`Claude: could not open the ${requestedFile ? 'generated' : 'Markdown'} file panel "${title}". Open its file card and export again.`);
         });
         if (requestedFile) {
-          const links = generatedFiles(panel as HTMLElement).filter(file => file.link);
+          const control = skipDownload ? undefined : downloadControl(panel, title);
+          const links = generatedFiles(panel as HTMLElement).filter(file => file.link || (!skipDownload && file.control));
+          if (control) links.unshift({ title, control });
           for (const file of links) {
             try { return await readGeneratedFile(file, 'Claude'); } catch { /* Try the displayed source below. */ }
           }

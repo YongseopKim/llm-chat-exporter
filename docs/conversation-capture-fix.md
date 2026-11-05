@@ -5,42 +5,47 @@ The reported conversations are:
 - https://chatgpt.com/c/6aeb39a8-b684-83ec-b919-08e6ae9a1210
 - https://claude.ai/chat/195dacd3-c572-45b0-afb8-b712f11ec344
 
-The original downloaded `chatgpt_암호화폐 ETF 후보 제시.jsonl` records:
+## Original evidence
 
-> ChatGPT: Could not collect rich response sources: ChatGPT: Rich source group 2: Source popup titles unavailable.
+The downloaded `chatgpt_암호화폐 ETF 후보 제시.jsonl` records
+`Source popup titles unavailable` and `no download URL is exposed` for its
+generated files. Its attachment-only prompt now has a filename placeholder,
+but its generated file records are missing.
 
-The original downloaded `claude_20261104T151731.jsonl` records:
+The downloaded `claude_20261105T020819.jsonl` contains an error instead of a
+conversation:
+
+> Claude: could not read the Claude Docs document "크립토 ETF 백테스트 2024–2026". Open its document panel and export again.
+
+The earlier `claude_20261104T151731.jsonl` reported:
 
 > Response is still generating. Please wait until it completes.
 
-The generation guard remains in place. A completed Claude export was not obtained
-from that run. The user's final instruction is "실제 실행은 내가 하면 되니 제대로
-마무리만 지을 것." Live conversation execution is left to the user.
+The generation guard remains in place. The later frame failure is separate.
+The Gemini export repeats `##### 말씀하신 내용 좋아 이제 백테스팅 진행` and
+the prompt body. Surf includes a `User` avatar and
+`unsupported external image origin` warnings for its own image CDN. These
+files demonstrate failures but do not establish the exact live DOM that
+produced each one.
 
-## Changes and limits
+## Current behavior
 
 | Area | Behavior |
 | --- | --- |
-| ChatGPT mixed message wrappers | Collect configured message shapes together and avoid nested duplicates. |
-| Attachment-only prompts | Keep a filename placeholder, including filename-labelled buttons without the library icon. Do not download user attachments. |
-| Empty assistant turns | Keep explicit content containers and identified messages, while excluding heading-only scaffolds. |
-| Rich source popups | Wait for nonempty source titles, rather than accepting empty mounted card shells. Keep exact ordered source-group matching and ambiguity warnings. |
-| Generated file links | Read exposed same-origin HTTPS or blob download links with time and size bounds. Preserve UTF-8 text verbatim and other bytes as base64 with explicit encoding, MIME type and byte length. |
-| Opaque generated file cards | Preserve ChatGPT filenames and emit warnings when no readable URL is exposed. Sandbox paths and external URLs are not translated into guessed private API endpoints. |
-| Claude code files | Read non-Markdown generated file cards through their matching file viewer. Prefer readable download links, otherwise keep the displayed Code text with a warning that original download bytes were unavailable. Restore the original viewer and mode. |
-| Claude Dashboard frames | Capture the current rendered view from the requested artifact's exact frame origin as static HTML, retaining resolved layout, SVG, canvas images and form values. Remove scripts and disable controls. Wait for loading to end and the capture to settle. |
-| Downloaded HTML files | Keep original content rather than rewriting their image URLs during serialization. |
+| ChatGPT message collection | Collect mixed message wrappers without nested duplicates. Keep attachment filename placeholders and explicit empty assistant messages. Never download user-uploaded attachment contents. |
+| Rich source popups | Prefer ARIA-linked popups; otherwise require a unique newly opened dialog. Read full exact titles without depending on the old font-weight attribute. Keep complete ordered source-group matching and ambiguity warnings. |
+| Generated files | Read exposed same-origin links, or use the matching native download control in MAIN. The page supplies its own request and emits the real URL or Blob. Never construct undocumented API endpoints. |
+| File byte preservation | Preserve UTF-8 text, including BOMs, verbatim. Store other bytes as base64 with explicit encoding, MIME type and byte length. Preserve downloaded HTML without rewriting its images. |
+| Download lifecycle | Keep Blob references across immediate object-URL revocation. Restore anchor/open/object-URL APIs and focus on success, failure and timeout. External signed URLs omit credentials and reject redirects. Apply bounded size and time limits. |
+| Claude generated files | Download directly from the file card without requiring a Code/Preview viewer. Fall back to displayed Code text when necessary, labelled as rendered with a warning that original download bytes were unavailable. Restore the original viewer and mode. |
+| Claude frames | Identify the exact artifact origin or its ancestor chain, including nested opaque frames. Do not require a fixed Dashboard title. Skip visible frame shells, script-only bootstraps and hidden support frames. Keep Docs editor title matching. |
+| Dashboard preservation | Save the currently rendered view as static HTML with resolved layout, SVG, canvas images and form values. Remove scripts and disable controls. Scripts and inactive interactive views are not exported. |
+| Gemini cleanup | Exclude accessibility summaries and response wrappers while preserving actual repeated prompt text and headings. |
+| Surf images | Remove avatars outside prompt Markdown and preserve prompt images. Read `images.asksurf.ai` only for the Surf top-level conversation, without cookies or redirects. |
 
-Dashboard capture preserves the currently displayed state; scripts and inactive
-interactive views are not exported. Claude Docs still uses its title-matched
-nested editor path. Uploaded files remain filename placeholders.
-
-The attachment and generated-file regression fixtures exercise compatibility
-with existing message attributes and accessible filenames. They are not an
-exact saved DOM of the reported conversation. Passing them does not establish
-that every live wrapper or opaque download mechanism is supported. In
-particular, Excel cards without a readable download URL retain warnings rather
-than claiming their workbook bytes were exported.
+Unreadable files retain warnings rather than claiming to contain recovered
+bytes. Source viewers remain a text fallback. The original Downloads files
+are unchanged.
 
 ## Verification
 
@@ -53,9 +58,17 @@ npm run validate:selectors
 npm run build
 ```
 
-The unit suite includes parser-to-JSONL binary round trips, exact Code text,
-user-attachment download exclusion, popup title loading, static Dashboard frame
-identity and serialization, viewer restoration, and unsupported-file warnings.
-Browser E2E tests and fresh exports of the reported live conversations were not
-run for this final verification. Reload the extension at `chrome://extensions/`
-before checking the updated installed build.
+Fixtures cover compatibility cases; they are not captured live DOM from the
+failed run. Download unit tests use real Blob and Response bytes and check
+success, timeout, asynchronous URLs, and cleanup. A browser fixture additionally
+covers immediate object-URL revocation:
+
+```sh
+npm test -- tests/e2e/generated-download.test.ts --maxWorkers=1 --minWorkers=1
+```
+
+Browser test execution was blocked by the environment's
+`memory-control: held: job lease is no longer active`. The user's instruction is
+"실제 실행은 내가 하면 되니 제대로 마무리만 지을 것." Fresh live exports remain
+with the user. Reload the extension at `chrome://extensions/` before checking
+the updated installed build.

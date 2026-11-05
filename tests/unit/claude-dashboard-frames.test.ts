@@ -35,6 +35,24 @@ describe('Claude rendered Dashboard frame', () => {
     expect(document.body.innerHTML).toBe(original);
   });
 
+  it('reads renamed and nested artifact documents without depending on the Dashboard title', () => {
+    install('<h1>Complete backtest</h1><svg><path d="M1 1L9 9"/></svg>');
+    document.title = 'Crypto backtest';
+    expect(readClaudeDocFrame(id, 'Crypto backtest')).toContain('Complete backtest');
+    const doc = createDOMFromHTML('<html><body><h1>Nested backtest</h1><p>Actual rendered ending.</p></body></html>', 'about:srcdoc');
+    Object.defineProperty(doc.location, 'ancestorOrigins', { value: ['https://nested.example', `https://${id}.frame.claudeusercontent.com`] });
+    global.document = doc;
+    global.window = doc.defaultView as any;
+    expect(readClaudeDocFrame(id, 'Crypto backtest')).toContain('Actual rendered ending.');
+  });
+
+  it('ignores hidden support frames and does not export a script-only bootstrap', () => {
+    install('<h1>Backtest</h1><iframe hidden src="about:blank"></iframe>');
+    expect(readClaudeDocFrame(id, 'Backtest')).toContain('Backtest');
+    install('<div id="root"></div><script>mountDashboard("source code, not rendered data")</script>');
+    expect(readClaudeDocFrame(id, 'Backtest')).toBeNull();
+  });
+
   it('does not capture another artifact, a loading dashboard or the outer frame shell', () => {
     install('<h1>Other data</h1>', '22222222-2222-4222-8222-222222222222');
     expect(readClaudeDocFrame(id, 'Backtest')).toBeNull();
