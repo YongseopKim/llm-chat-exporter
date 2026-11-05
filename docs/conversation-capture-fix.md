@@ -67,8 +67,50 @@ covers immediate object-URL revocation:
 npm test -- tests/e2e/generated-download.test.ts --maxWorkers=1 --minWorkers=1
 ```
 
-Browser test execution was blocked by the environment's
-`memory-control: held: job lease is no longer active`. The user's instruction is
-"실제 실행은 내가 하면 되니 제대로 마무리만 지을 것." Fresh live exports remain
-with the user. Reload the extension at `chrome://extensions/` before checking
-the updated installed build.
+Test-only browser execution was blocked by the environment's
+`memory-control: held: job lease is no longer active`. Native control of the
+existing Chrome session remains usable for live inspection and export checks.
+The installed extension was reloaded at `chrome://extensions/` and its version
+was verified as `0.9.2` before the final live export below.
+
+
+## Verification against the next live exports
+
+The next Claude export includes `fetch_crypto.py`, its code ZIP and the static
+dashboard. The exported ZIP/XLSX archives passed CRC checks, CSV parsed, and
+Claude's Python source passed a syntax parse. Gemini's UI summary prefixes and
+Surf's avatar markers and image warnings are absent from those exports.
+
+The ChatGPT export now includes the workbook and CSV, but still reported a
+missing-bytes error for its Python file and a source-title warning. Direct
+inspection of the actual page established separate causes:
+
+- The Python download endpoint returned HTTP 404. Its own preview says
+  "이 파일을 불러오지 못했습니다". The missing-file marker remains, and the
+  page-reader failure reason is preserved instead of being lost in transport.
+- The SEC source's API item has `"title": null`. Its card is labelled
+  `Open SEC`; visible card text combines the publisher and date. Missing API
+  titles now use the exact source URL retained in that card's rendered
+  declaration (`resetKey` children with `props.url`), without executing its
+  callback. The nearest declaration must identify one URL already present in
+  this answer's API candidates. Other entries still require full title or
+  rendered URL evidence, complete ordered group matching and uniqueness.
+  Publisher labels never become guessed URLs. No source navigation is needed.
+
+These checks use the existing conversation and installed browser extension;
+no user messages were sent and no source-file content was fabricated.
+
+## Final live export
+
+The agent reloaded the installed extension and triggered a new export in the
+existing Chrome session. The result is
+`~/Downloads/chatgpt_암호화폐 ETF 후보 제시 (2).jsonl`.
+The source-title warning is gone. Both the SEC filing URL and the CoinDesk
+methodology PDF URL are present in the answer's Markdown and its matching HTML
+artifact. The workbook's archive CRC and the summary CSV's parsing and byte
+length were verified against this new file.
+
+The remaining warning identifies `crypto_etf_backtest_reproduce.py`, whose
+original download returned HTTP 404 and whose own preview failed as described
+above. No replacement source was invented. Reloading and re-exporting are
+already complete; the user does not need to repeat those steps.

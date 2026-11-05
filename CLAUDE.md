@@ -481,10 +481,12 @@ Rich citation badges are popover buttons rather than anchors; their popup
 source cards are also buttons with no URL attributes. Read this conversation's
 API source component results at
 `mapping[messageId].message.metadata.model_dil_v2.appData.opGenui.componentResults`.
-Only `state.items` with valid source titles and HTTP(S) URLs are candidates.
-Match each popup's complete ordered title list to a unique URL group before
-writing links into the detached message and HTML artifact. Never assume API
-object order matches badge order or collect unrelated search results. Preserve
+Only `state.items` with HTTP(S) source URLs are candidates. Match each popup's
+complete ordered title list to a unique URL group before writing links. If an
+API title is null, read the exact URL from that card's rendered declaration
+instead; verify it against this answer's API candidates and the complete group.
+Never assume API object order matches badge order or collect unrelated search
+results. Preserve
 visible anchors directly. Ambiguous or missing groups must emit metadata
 warnings, retain successful groups, and receive bounded retries.
 
@@ -493,7 +495,12 @@ shares one API read across the mounted answers in each scroll window, uses the
 current same-origin session only in memory, and returns only source
 titles, URLs and warnings. Do not export session tokens, raw API responses, or
 generated component code; do not execute that code. No source card clicks,
-external tabs, extra host permissions, or permanent page hooks are required.
+external tabs, extra host permissions or permanent page hooks are required.
+Native card render boundaries retain a declarative tree at
+`memoizedProps.resetKey`; nested `children` nodes carry the original source in
+`props.url`. Read only a unique URL from the nearest such boundary, constrained
+to the current answer's API URLs. Do not execute callbacks, inspect component
+code, or guess URLs from publisher labels.
 
 
 ### ChatGPT Export Conversation Scope (2026-10-13)
@@ -578,3 +585,10 @@ Rich source dialogs may lack `aria-controls`, or use a title without the old
 font-weight attribute. Prefer linked popups; otherwise require a unique newly
 opened dialog. Match full exact titles to this answer's API groups, preserving
 ordered-group and ambiguity checks. Never use title similarity or API order.
+
+
+Injected download failures must return plain error data across the scripting
+boundary. A rejected page Promise can lose its error in Chrome's result list;
+preserve HTTP status errors instead of replacing them with a missing-bytes
+message. A source file returning HTTP 404 is unavailable upstream, not a
+successful artifact. Keep its marker and clear warning.

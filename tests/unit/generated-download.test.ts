@@ -1,6 +1,6 @@
 import { Blob as NativeBlob } from 'node:buffer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { readGeneratedDownload } from '../../src/generated-download';
+import { readGeneratedDownload, collectGeneratedDownload } from '../../src/generated-download';
 import { createDOMFromHTML } from './parsers/shared/fixtures';
 
 const token = 'llm-export-download-fixture';
@@ -32,6 +32,7 @@ it('captures exact Blob bytes and restores page APIs after a synchronous downloa
   };
   const capture = new Function(`return (${readGeneratedDownload.toString()})`)() as typeof readGeneratedDownload;
   const result = await capture(token, 'Results');
+  if ('error' in result) throw new Error(result.error);
   expect(Array.from(Buffer.from(result.base64, 'base64'))).toEqual(Array.from(original));
   expect(result.title).toBe('results.xlsx');
   restored();
@@ -45,6 +46,7 @@ it('reads the actual URL supplied by an asynchronous handler without external co
   const fetch = vi.fn().mockResolvedValue(new Response('a,b\n1,2\n', { headers: { 'content-type': 'text/csv' } }));
   vi.stubGlobal('fetch', fetch);
   const result = await readGeneratedDownload(token, 'Results');
+  if ('error' in result) throw new Error(result.error);
   expect(Buffer.from(result.base64, 'base64').toString()).toBe('a,b\n1,2\n');
   expect(fetch).toHaveBeenCalledWith('https://storage.example/signed', expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
   restored();
@@ -53,15 +55,20 @@ it('reads the actual URL supplied by an asynchronous handler without external co
 it('restores page APIs and focus when the handler never supplies a file', async () => {
   vi.useFakeTimers();
   const { restored } = fixture();
-  const result = expect(readGeneratedDownload(token, 'Results')).rejects.toThrow(/did not expose/);
+  const result = expect(readGeneratedDownload(token, 'Results')).resolves.toEqual({ error: expect.stringMatching(/did not expose/) });
   await vi.advanceTimersByTimeAsync(10001);
   await result;
   restored();
 });
 
-it('rejects an unsupported window without leaving hooks installed', async () => {
+it('reports an unsupported window without leaving hooks installed', async () => {
   const { control, restored } = fixture();
   control.onclick = () => { window.open('about:blank'); };
-  await expect(readGeneratedDownload(token, 'Results')).rejects.toThrow(/unsupported/);
+  await expect(readGeneratedDownload(token, 'Results')).resolves.toEqual({ error: expect.stringMatching(/unsupported/) });
   restored();
+});
+
+it('preserves a page download error across the scripting result boundary', async () => {
+  vi.mocked(chrome.scripting.executeScript).mockResolvedValue([{ frameId: 0, result: { error: 'Generated file download failed (HTTP 404).' } }]);
+  await expect(collectGeneratedDownload(7, token, 'missing.py')).rejects.toThrow('HTTP 404');
 });

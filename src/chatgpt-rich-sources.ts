@@ -45,8 +45,8 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
       if (!Array.isArray(items) || !items.length) continue;
       const sources = items.flatMap(item => {
         const source = item as { title?: unknown; url?: unknown };
-        return typeof source?.title === 'string' && typeof source.url === 'string' && /^https?:\/\//i.test(source.url)
-          ? [{ title: source.title, url: source.url }] : [];
+        return typeof source?.url === 'string' && /^https?:\/\//i.test(source.url) && (source.title == null || typeof source.title === 'string')
+          ? [{ title: typeof source.title === 'string' ? source.title : '', url: source.url }] : [];
       });
       if (sources.length === items.length) candidates.push(sources);
     }
@@ -63,6 +63,34 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
         : undefined;
       return doi ? `wiley-doi:${doi.toLowerCase()}` : url;
     };
+    // Observed on native source cards: a nearby render boundary retains the
+    // declarative node in resetKey; its children contain props.url. Read only
+    // URLs already present in this answer's API candidates, never callbacks.
+    const apiUrls = new Set(candidates.flatMap(group => group.map(source => source.url)));
+    const readCardUrl = (card: HTMLElement): string => {
+      type Fiber = { memoizedProps?: { resetKey?: unknown }; return?: Fiber };
+      const key = Object.keys(card).find(key => key.startsWith('__reactFiber'));
+      let fiber = key ? (card as unknown as Record<string, unknown>)[key] as Fiber : undefined;
+      for (let depth = 0; fiber && depth < 24; depth++, fiber = fiber.return) {
+        const declaration = fiber.memoizedProps?.resetKey;
+        if (!declaration || typeof declaration !== 'object') continue;
+        const stack: unknown[] = [declaration];
+        const seen = new Set<unknown>();
+        const urls = new Set<string>();
+        for (let nodes = 0; stack.length && nodes < 512; nodes++) {
+          const node = stack.pop();
+          if (!node || typeof node !== 'object' || seen.has(node)) continue;
+          seen.add(node);
+          if (Array.isArray(node)) { stack.push(...node); continue; }
+          const value = node as { props?: { url?: unknown }; children?: unknown };
+          if (typeof value.props?.url === 'string' && apiUrls.has(value.props.url)) urls.add(value.props.url);
+          if (value.children) stack.push(value.children);
+        }
+        if (urls.size === 1) return [...urls][0];
+        if (urls.size > 1) break;
+      }
+      throw new Error('The rendered source card does not identify a unique API URL.');
+    };
     for (const [index, trigger] of Array.from(root.querySelectorAll<HTMLElement>('[data-d-component="popover-trigger"]')).entries()) {
       groups.push([]);
       const link = trigger.matches('a[href]') ? trigger as HTMLAnchorElement : trigger.querySelector<HTMLAnchorElement>('a[href]');
@@ -72,10 +100,11 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
       }
       const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
       const originalDialogs = new Set(document.querySelectorAll('[role="dialog"]'));
-      const knownTitles = new Set(candidates.flatMap(group => group.map(source => normalize(source.title))));
+      const knownTitles = new Set(candidates.flatMap(group => group.map(source => normalize(source.title))).filter(Boolean));
       try {
         if (!wasOpen) trigger.click();
         let titles: string[] = [];
+        let cards: HTMLElement[] = [];
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
           const controls = (trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
@@ -87,11 +116,15 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
           });
           const popups = linked.length ? linked : opened;
           const popup = popups.length === 1 ? popups[0] : null;
-          const cards = Array.from(popup?.querySelectorAll<HTMLElement>('[data-d-component="pressable"]') || []);
+          cards = Array.from(popup?.querySelectorAll<HTMLElement>('[data-d-component="pressable"]') || []);
           titles = cards.map(card => {
-            const exact = new Set([card, ...Array.from(card.querySelectorAll('*'))]
-              .map(node => normalize(node.textContent || '')).filter(text => knownTitles.has(text)));
-            return exact.size === 1 ? [...exact][0] : '';
+            const text = [card, ...Array.from(card.querySelectorAll('*'))].map(node => node.textContent || '');
+            // Native source cards can combine title/date into one text node.
+            // Their Open label still identifies the exact source title.
+            const openLabel = card.getAttribute('aria-label')?.match(/^Open (.+)$/)?.[1];
+            if (openLabel) text.push(openLabel);
+            const exact = new Set(text.map(normalize).filter(title => knownTitles.has(title)));
+            return exact.size === 1 ? [...exact][0] : exact.size === 0 ? normalize(openLabel || '') : '';
           });
           // Popup shells can mount before their source titles. A card alone
           // does not establish readiness; keep reading the current popup.
@@ -99,18 +132,27 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
           await new Promise(resolve => setTimeout(resolve, 25));
         }
         if (!titles.length || titles.some(title => !title)) throw new Error('Source popup titles unavailable.');
-        const matches = candidates.filter(group => group.length === titles.length
-          && group.every((source, cardIndex) => normalize(source.title) === titles[cardIndex]));
+        let matches = candidates.filter(group => group.length === titles.length
+          && group.every((source, cardIndex) => !source.title || normalize(source.title) === titles[cardIndex]));
+        const cardUrls = new Map<number, string>();
+        for (let cardIndex = 0; cardIndex < cards.length; cardIndex++) {
+          if (!matches.some(group => !group[cardIndex].title)) continue;
+          cardUrls.set(cardIndex, readCardUrl(cards[cardIndex]));
+        }
+        matches = matches.filter(group => group.every((source, cardIndex) => {
+          const url = cardUrls.get(cardIndex);
+          return url ? identity(source.url) === identity(url) : !!source.title && normalize(source.title) === titles[cardIndex];
+        }));
         const distinct = new Set(matches.map(group => JSON.stringify(group.map(source => identity(source.url)))));
         if (distinct.size !== 1) throw new Error('Popup titles do not identify a unique source URL group.');
         groups[index] = titles.flatMap((_, cardIndex) => {
-          const variants = new Map(matches.map(group => [group[cardIndex].url, group[cardIndex]]));
+          const variants = new Map(matches.map(group => [group[cardIndex].url, { ...group[cardIndex], title: group[cardIndex].title || titles[cardIndex] }]));
           return Array.from(variants.values()).sort((a, b) => a.url.localeCompare(b.url));
         });
       } catch (error) {
         warnings.push(`ChatGPT: Rich source group ${index + 1}: ${(error as Error).message}`);
       } finally {
-        if (!wasOpen && trigger.getAttribute('aria-expanded') === 'true') trigger.click();
+        if (wasOpen !== (trigger.getAttribute('aria-expanded') === 'true')) trigger.click();
       }
     }
     answers[id] = { groups, warnings };

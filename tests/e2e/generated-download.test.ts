@@ -40,6 +40,7 @@ async function restored() {
 it('captures real Blob bytes even when the page immediately revokes its download URL', async () => {
   await fixture(`const blob = new Blob([new Uint8Array(${JSON.stringify(bytes)})], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='results.xlsx'; a.click(); URL.revokeObjectURL(url);`);
   const result = await page.evaluate(readGeneratedDownload, token, 'Workbook');
+  if ('error' in result) throw new Error(result.error);
   expect(result.title).toBe('results.xlsx');
   expect(Array.from(Buffer.from(result.base64, 'base64'))).toEqual(bytes);
   expect(result.size_bytes).toBe(bytes.length);
@@ -50,6 +51,7 @@ it('captures real Blob bytes even when the page immediately revokes its download
 it('uses an asynchronous page handler and its supplied signed URL without guessing an endpoint', async () => {
   await fixture(`fetch('/api/file').then(r=>r.json()).then(data=>{ const a=document.createElement('a'); a.href=data.url; a.download='result.csv'; a.click(); });`);
   const result = await page.evaluate(readGeneratedDownload, token, 'Result');
+  if ('error' in result) throw new Error(result.error);
   expect(result.title).toBe('result.csv');
   expect(Buffer.from(result.base64, 'base64').toString('utf8')).toBe('a,b\n1,2\n');
   await restored();
@@ -57,6 +59,6 @@ it('uses an asynchronous page handler and its supplied signed URL without guessi
 
 it('restores page APIs when an unsupported download window fails', async () => {
   await fixture(`window.open('about:blank')`);
-  await expect(page.evaluate(readGeneratedDownload, token, 'Result')).rejects.toThrow(/unsupported download window/);
+  await expect(page.evaluate(readGeneratedDownload, token, 'Result')).resolves.toEqual({ error: expect.stringMatching(/unsupported download window/) });
   await restored();
 });

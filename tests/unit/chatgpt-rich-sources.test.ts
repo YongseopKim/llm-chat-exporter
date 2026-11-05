@@ -152,3 +152,42 @@ it('reads a newly opened dialog without aria-controls and matches exact unstyled
   expect(cardClick).not.toHaveBeenCalled();
   expect(document.querySelector('[role="dialog"]')?.textContent).toBe('Unrelated open panel');
 });
+
+it('reads exact source titles from native Open labels when the card text includes a date', async () => {
+  const sec = { title: 'SEC', url: 'https://www.sec.gov/Archives/edgar/data/report.htm' };
+  const methodology = { title: 'downloads.coindesk.com', url: 'https://downloads.coindesk.com/methodology.pdf' };
+  const { trigger } = fixture([[sec, methodology]]);
+  trigger.onclick = () => {
+    const old = document.getElementById('sources');
+    if (old) { old.remove(); trigger.setAttribute('aria-expanded', 'false'); return; }
+    trigger.setAttribute('aria-expanded', 'true'); trigger.setAttribute('aria-controls', 'sources');
+    const popup = document.createElement('div'); popup.id = 'sources';
+    popup.innerHTML = '<button data-d-component="pressable" aria-label="Open SEC">SEC May 31, 2025</button><button data-d-component="pressable" aria-label="Open downloads.coindesk.com">downloads.coindesk.com CoinDesk 20 Index Methodology</button>';
+    document.body.append(popup);
+  };
+  expect(await readRichSources('answer')).toEqual({ groups: [[sec, methodology]], warnings: [] });
+});
+
+it('reads the rendered card URL when the API source title is null, without executing callbacks', async () => {
+  const sec = { title: 'SEC', url: 'https://www.sec.gov/Archives/edgar/data/report.htm' };
+  const methodology = { title: 'CoinDesk 20 Index Methodology', url: 'https://downloads.coindesk.com/methodology.pdf' };
+  const { trigger } = fixture([[{ ...sec, title: null } as unknown as typeof sec, methodology]], [sec, methodology]);
+  const cardClick = vi.fn();
+  trigger.onclick = () => {
+    const old = document.getElementById('sources');
+    if (old) { old.remove(); trigger.setAttribute('aria-expanded', 'false'); return; }
+    trigger.setAttribute('aria-expanded', 'true'); trigger.setAttribute('aria-controls', 'sources');
+    const popup = document.createElement('div'); popup.id = 'sources';
+    for (const source of [sec, methodology]) {
+      const card = document.createElement('button'); card.dataset.dComponent = 'pressable';
+      card.setAttribute('aria-label', `Open ${source.title}`); card.textContent = source.title + ' details';
+      card.onclick = cardClick;
+      Object.defineProperty(card, '__reactFiber$fixture', { enumerable: true, value: { memoizedProps: {}, return: { memoizedProps: { resetKey: { type: 'box', children: [{ type: 'icon', props: { url: source.url } }] } } } } });
+      popup.append(card);
+    }
+    document.body.append(popup);
+  };
+  const result = await readRichSources('answer');
+  expect(result).toEqual({ groups: [[sec, methodology]], warnings: [] });
+  expect(cardClick).not.toHaveBeenCalled();
+});
