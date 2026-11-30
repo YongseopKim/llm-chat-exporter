@@ -42,7 +42,7 @@ import type {
 import { htmlToMarkdown } from '../converter';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
-import { readClaudeVisualizations } from './claude-visualizations';
+import { isVisualizationCall, readClaudeVisualizations } from './claude-visualizations';
 import { generatedFiles, readGeneratedFile, downloadControl, fileCardDownload } from './generated-files';
 
 const HOSTNAME = 'claude.ai';
@@ -59,9 +59,6 @@ const ACTIVE_ORG_COOKIE = 'lastActiveOrg';
 const CONVERSATION_QUERY = 'tree=True&rendering_mode=messages&render_all_tools=true';
 
 const ARTIFACT_TOOL = 'artifacts';
-
-/** Visualizations render in a sandboxed iframe titled "visualize: <title>" */
-const VISUALIZATION_TOOL_PREFIX = 'visualize';
 
 const QUESTION_TOOL = 'AskUserQuestion';
 
@@ -350,7 +347,7 @@ function assistantMarkdown(
       parts.push(citedText(block, sources).trim());
     } else if (block.type === 'tool_use' && block.name === ARTIFACT_TOOL) {
       parts.push(`[Artifact: ${artifacts.apply(block.input)}]`);
-    } else if (block.type === 'tool_use' && block.name?.startsWith(VISUALIZATION_TOOL_PREFIX)) {
+    } else if (block.type === 'tool_use' && isVisualizationCall(block.name)) {
       const marker = visualizations.get(block);
       if (marker) parts.push(marker);
     } else if (block.type === 'tool_use' && block.name === QUESTION_TOOL) {

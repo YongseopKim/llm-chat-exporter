@@ -208,6 +208,39 @@ describe('ClaudeParser', () => {
       expect(document.querySelector('iframe')!.hasAttribute('name')).toBe(false);
     });
 
+    // Tool names, input keys and frame title as measured on conversation
+    // 889f3439-0e26-421e-851b-70dd42616870 (2026-11-30).
+    const mcpVisualization = () => message({ uuid: 'a1', sender: 'assistant', parent_message_uuid: 'h0', content: [
+      { type: 'tool_use', id: 'readme-1', name: 'mcp__visualize__read_me', input: { modules: [], platform: 'web' } },
+      { type: 'tool_result', tool_use_id: 'readme-1', name: 'mcp__visualize__read_me', content: [] },
+      text('Before'),
+      { type: 'tool_use', id: 'widget-1', name: 'mcp__visualize__show_widget', input: { loading_messages: [], title: 'always_on_agent_reference_architecture', widget_code: '<svg></svg>' } },
+      { type: 'tool_result', tool_use_id: 'widget-1', name: 'mcp__visualize__show_widget', content: [] },
+      text('After'),
+    ] });
+
+    it('preserves a visualization drawn by the MCP-named visualize tool', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'h0', content: [text('Draw it')] }), mcpVisualization(),
+      ] }) } });
+      document.body.innerHTML = '<iframe title="visualize: Always on agent reference architecture" src="https://test.claudemcpcontent.com/mcp_apps"></iframe>';
+      vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, html: '<!doctype html><html><body>Original diagram</body></html>' });
+      const result = await parser.readConversation();
+      expect(result.messages[1].contentMarkdown).toBe('Before\n\n[Artifact: always_on_agent_reference_architecture.html]\n\nAfter');
+      expect(result.artifacts).toEqual([expect.objectContaining({ title: 'always_on_agent_reference_architecture.html', version: 'rendered', content: expect.stringContaining('Original diagram') })]);
+      expect(result.warnings).toEqual([]);
+    });
+
+    it('marks and reports an MCP-named visualization whose frame cannot be read', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'h0', content: [text('Draw it')] }), mcpVisualization(),
+      ] }) } });
+      document.body.innerHTML = '';
+      const result = await parser.readConversation();
+      expect(result.messages[1].contentMarkdown).toBe('Before\n\n[Visualization unavailable: always_on_agent_reference_architecture]\n\nAfter');
+      expect(result.warnings).toEqual([expect.stringContaining('always_on_agent_reference_architecture')]);
+    });
+
     it('exports a generated Markdown file report and preserves its tables and sources', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       global.document.body.innerHTML = `<div data-sheet-kind="markdown"><button data-testid="file-card-open" aria-label="View File report"></button></div>

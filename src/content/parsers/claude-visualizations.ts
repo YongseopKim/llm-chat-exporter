@@ -2,6 +2,16 @@ import type { ArtifactData } from './interface';
 import { waitForDom } from './dom-wait';
 
 interface Call { name?: string; input?: Record<string, unknown>; }
+
+/**
+ * Whether a tool call draws a visualization. The tool was named
+ * "visualize:show_widget" and is now "mcp__visualize__show_widget" (measured
+ * 2026-11-30); "read_me" only loads instructions and draws nothing.
+ */
+export function isVisualizationCall(name: string | undefined): boolean {
+  return /^(?:mcp__)?visualize/.test(name ?? '') && !/read_me$/.test(name ?? '');
+}
+
 const normalize = (title: string) => title.replace(/^visualize:\s*/i, '').replace(/[_\s]+/g, ' ').trim().toLowerCase();
 
 /** Capture only displayed widget bodies. Conversation text still comes from the API. */
@@ -21,7 +31,7 @@ export async function readClaudeVisualizations(calls: Call[]): Promise<{
   const previousFocus = document.activeElement as HTMLElement | null;
   const names = new Set<string>();
   try {
-    for (const call of calls.filter(c => c.name?.startsWith('visualize') && !/read_me$/.test(c.name))) {
+    for (const call of calls.filter(c => isVisualizationCall(c.name))) {
       assertConversation();
       const title = typeof call.input?.title === 'string' ? call.input.title : '';
       let frame: HTMLIFrameElement | undefined;

@@ -367,7 +367,9 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 - It is the same request the page makes, to claude.ai, with the user's session: nothing leaves the browser.
 - A failed request throws (`Claude: could not load this conversation (HTTP n)`) rather than exporting a partial page. There is no DOM fallback for conversation messages. If the API does not carry artifact source commands, the latest visible Markdown document card is opened and its document panel is exported as `_artifact` with `version: "rendered"` and a metadata warning. This artifact-only fallback never substitutes DOM message parsing for the conversation API.
 
-**Unverified against a live conversation** (no example available on 2026-09-24): the `artifacts` tool input (`id`, `command`, `title`, `content`, `old_str`, `new_str`), the `visualize` tool name and its `title` input, and attachment `file_name` for pasted text. Check these first if an artifact, visualization or attachment exports wrongly.
+**Unverified against a live conversation** (no example available on 2026-09-24): the `artifacts` tool input (`id`, `command`, `title`, `content`, `old_str`, `new_str`) and attachment `file_name` for pasted text. Check these first if an artifact or attachment exports wrongly.
+
+**Visualization tool name** (measured 2026-11-30): the API names the call `mcp__visualize__show_widget` (inputs `title`, `widget_code`, `loading_messages`), not the older `visualize:show_widget`; `mcp__visualize__read_me` draws nothing. Checking only for a `visualize` prefix dropped the widget with no marker and no warning. The frame title is still `visualize: <Title Words>`. `isVisualizationCall` accepts both names.
 
 ### ChatGPT and Grok Preserve History and Sources (2026-09-29)
 
