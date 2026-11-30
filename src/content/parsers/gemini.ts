@@ -26,6 +26,35 @@ import type { Conversation } from './interface';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
 
+/** Marks the placeholder left where an interactive visual stood */
+const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
+
+/**
+ * Replace the page widgets inside an answer, in place.
+ *
+ * - `mini-app` is an interactive visual drawn in a cross-origin
+ *   `*.scf.usercontent.goog` frame the page cannot read, so the export keeps a
+ *   marker where it stood. It has no title in the page (measured 2026-11-30).
+ * - `elicitations` are the follow-up questions Gemini suggests under an
+ *   answer; they are page UI, not part of the answer.
+ */
+function replaceAnswerWidgets(root: HTMLElement): void {
+  root.querySelectorAll('elicitations').forEach(ui => ui.remove());
+  root.querySelectorAll('mini-app').forEach(app => {
+    const marker = root.ownerDocument.createElement('p');
+    marker.setAttribute('data-export-placeholder', '');
+    marker.setAttribute(VISUAL_ATTRIBUTE, '');
+    marker.textContent = '[Visualization unavailable: Untitled]';
+    app.replaceWith(marker);
+  });
+}
+
+function prepareAnswer(body: HTMLElement): HTMLElement {
+  const copy = body.cloneNode(true) as HTMLElement;
+  replaceAnswerWidgets(copy);
+  return copy;
+}
+
 /**
  * Gemini platform parser
  *
@@ -39,9 +68,10 @@ export class GeminiParser extends BaseParser {
 
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
     // The response wrapper also contains its accessible label and thoughts.
-    const body = role === 'assistant' ? node.querySelector('message-content .markdown') : null;
-    if (body) return reportHtml(body);
+    const body = role === 'assistant' ? node.querySelector<HTMLElement>('message-content .markdown') : null;
+    if (body) return reportHtml(prepareAnswer(body));
     const copy = node.cloneNode(true) as HTMLElement;
+    if (role === 'assistant') replaceAnswerWidgets(copy);
     copy.querySelectorAll('.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts').forEach(ui => ui.remove());
     if (role === 'user' && copy.querySelector('.query-text-line')) {
       copy.querySelectorAll('h5').forEach(heading => {
@@ -53,6 +83,16 @@ export class GeminiParser extends BaseParser {
 
   override async readConversation(): Promise<Conversation> {
     const conversation = await super.readConversation();
+    conversation.messages.forEach((message, index) => {
+      const count = new DOMParser().parseFromString(message.contentHtml ?? '', 'text/html')
+        .querySelectorAll(`[${VISUAL_ATTRIBUTE}]`).length;
+      if (count === 0) return;
+      const what = count === 1 ? 'a visualization' : `${count} visualizations`;
+      const it = count === 1 ? 'it' : 'them';
+      conversation.warnings.push(
+        `Gemini: message ${index + 1} has ${what} that could not be exported (Gemini renders ${it} in a cross-origin frame).`
+      );
+    });
     if (!document.querySelector('deep-research-confirmation-widget, deep-research-immersive-panel')) return conversation;
     const initialTitle = document.querySelector('deep-research-immersive-panel toolbar .title-text')?.textContent?.trim();
     const nodes = this.getMessageNodes();

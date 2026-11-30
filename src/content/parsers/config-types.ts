@@ -16,8 +16,8 @@ export type RoleStrategy = 'attribute' | 'tagname' | 'sibling-button' | 'combine
 
 /**
  * Title extraction strategy types
- * - document-title: Extract from document.title with pattern cleaning (ChatGPT, Grok)
- * - selector: Extract from DOM element using CSS selector (Gemini)
+ * - document-title: Extract from document.title with pattern cleaning (ChatGPT, Gemini, Grok)
+ * - selector: Extract from DOM element using CSS selector (no platform uses it today)
  */
 export type TitleStrategy = 'document-title' | 'selector';
 
@@ -28,7 +28,7 @@ export interface TitleConfig {
   /** Strategy for extracting title */
   strategy: TitleStrategy;
 
-  // For 'document-title' strategy (ChatGPT/Grok)
+  // For 'document-title' strategy (ChatGPT/Gemini/Grok)
   /** Regex pattern to remove prefix (e.g., "ChatGPT - ") */
   prefixPattern?: string;
   /** Regex pattern to remove suffix (e.g., " - Grok") */
@@ -36,7 +36,7 @@ export interface TitleConfig {
   /** Regex pattern to remove leading emoji */
   emojiPattern?: string;
 
-  // For 'selector' strategy (Gemini)
+  // For 'selector' strategy
   /** CSS selector to find title element */
   selector?: string;
 }

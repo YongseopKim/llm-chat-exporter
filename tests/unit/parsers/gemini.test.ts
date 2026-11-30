@@ -298,24 +298,39 @@ describe('GeminiParser', () => {
   // ============================================================
 
   describe('getTitle', () => {
-    it('should extract title from DOM selector', () => {
+    // The page has no title element outside the sidebar list (measured
+    // 2026-11-30); document.title follows the open conversation.
+    it('should read the title from document.title', () => {
       const mockDoc = {
-        querySelector: vi.fn().mockReturnValue({ textContent: 'My Gemini Chat' }),
+        title: '차세대 AI 에이전트 삼파전 비교 - Google Gemini',
+        querySelector: vi.fn().mockReturnValue(null),
         querySelectorAll: vi.fn().mockReturnValue([]),
       };
       global.document = mockDoc as any;
 
-      expect(parser.getTitle()).toBe('My Gemini Chat');
+      expect(parser.getTitle()).toBe('차세대 AI 에이전트 삼파전 비교');
     });
 
-    it('should return undefined when title element not found', () => {
+    it('should return undefined for an untitled conversation', () => {
       const mockDoc = {
+        title: 'Google Gemini',
         querySelector: vi.fn().mockReturnValue(null),
         querySelectorAll: vi.fn().mockReturnValue([]),
       };
       global.document = mockDoc as any;
 
       expect(parser.getTitle()).toBeUndefined();
+    });
+
+    it('should keep a title that itself ends in Google Gemini', () => {
+      const mockDoc = {
+        title: 'About Google Gemini - Google Gemini',
+        querySelector: vi.fn().mockReturnValue(null),
+        querySelectorAll: vi.fn().mockReturnValue([]),
+      };
+      global.document = mockDoc as any;
+
+      expect(parser.getTitle()).toBe('About Google Gemini');
     });
   });
 });

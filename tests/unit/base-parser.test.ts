@@ -18,6 +18,24 @@ class TestParser extends BaseParser {
   }
 }
 
+// No platform config uses the selector title strategy since Gemini moved to
+// document.title (2026-11-30). Inject one so the strategy stays covered.
+function useSelectorTitle(): void {
+  const loader = ConfigLoader.getInstance();
+  const gemini = loader.getPlatformConfig('gemini');
+  vi.spyOn(loader, 'getPlatformConfig').mockReturnValue({
+    ...gemini,
+    selectors: {
+      ...gemini.selectors,
+      title: {
+        strategy: 'selector',
+        selector: 'span.conversation-title',
+        emojiPattern: gemini.selectors.title?.emojiPattern,
+      },
+    },
+  });
+}
+
 describe('BaseParser', () => {
   let originalDocument: Document;
 
@@ -385,6 +403,8 @@ describe('BaseParser', () => {
   });
 
   describe('getTitle - selector strategy', () => {
+    beforeEach(useSelectorTitle);
+
     it('should extract title from DOM element', () => {
       const parser = new TestParser('gemini');
       const mockElement = {
@@ -475,6 +495,7 @@ describe('BaseParser', () => {
 
   describe('getTitle - error handling', () => {
     it('should log warning but not throw on selector error', () => {
+      useSelectorTitle();
       const parser = new TestParser('gemini');
       const mockDoc = {
         querySelector: vi.fn().mockImplementation(() => {
