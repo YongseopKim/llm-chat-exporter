@@ -631,6 +631,17 @@ extension loaded and no network, exports through the service worker, and
 compares with `<platform>.expected.json` beside the sample. It is skipped in
 `npm test` (the ChatGPT replay alone takes over two minutes).
 
+**Rule: checking whether a conversation exports correctly starts by saving it**
+(2026-12-01, user request). When asked whether given conversation pages
+export correctly, capture every one of them before judging it, into its own
+directory, `samples/captured/<YYYY-MM-DD>/<platform>/` (add `-2`, `-3` for a
+second conversation of a platform on the same day), so no earlier sample is
+overwritten and `CAPTURED_DIR=<that directory> npm run test:captured` replays
+it alone. Judge the replay's export against the sample's `innerText`, and say
+what the replay cannot show (live source popups, scrolling). The sample stays
+as the record of what the page held when the verdict was made, and the next
+fix is tested against it.
+
 A replay has no site scripts: Grok's dialog is put in and taken out by a click
 handler following the measured behavior, Claude's captured message objects are
 attached where the live page had them, and every other request gets a 404, so
