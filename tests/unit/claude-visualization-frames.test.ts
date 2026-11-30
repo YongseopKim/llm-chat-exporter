@@ -68,10 +68,10 @@ describe('Claude visualization frames', () => {
     vi.useFakeTimers();
     vi.mocked(chrome.scripting.executeScript).mockImplementation(async options =>
       options.func === describeClaudeVisualizationFrame
-        ? [{ frameId: 1, result: { url: false, handshake: false, containers: 0 } }, { frameId: 0, result: null }]
+        ? [{ frameId: 1, result: { handshake: false, containers: 0 } }, { frameId: 0, result: null }]
         : []);
     const failed = expect(collectClaudeVisualization(1, name, url)).rejects.toThrow(
-      'Claude: the visualization did not finish loading (proxy frames 1, URL matches 0, handshakes 0, #vis-container 0).');
+      'Claude: the visualization did not finish loading (proxy frames 1, handshakes 0, #vis-container 0).');
     await vi.advanceTimersByTimeAsync(5100);
     await failed;
   });
@@ -81,8 +81,36 @@ describe('Claude visualization frames', () => {
     const dom = new JSDOM('<body><div id="vis-container"><svg></svg></div></body>', { url: frameUrl });
     global.document = dom.window.document as any; global.window = dom.window as any;
     document.documentElement.setAttribute('data-llm-export-visualization', name);
-    expect(describeClaudeVisualizationFrame(name, frameUrl)).toEqual({ url: true, handshake: true, containers: 1 });
-    expect(describeClaudeVisualizationFrame('other', url)).toEqual({ url: false, handshake: false, containers: 1 });
+    expect(describeClaudeVisualizationFrame(name, frameUrl)).toEqual({ handshake: true, containers: 1 });
+    expect(describeClaudeVisualizationFrame('other', url)).toEqual({ handshake: false, containers: 1 });
     expect(describeClaudeVisualizationFrame(name, 'https://other.claudemcpcontent.com/mcp_apps')).toBeNull();
+  });
+
+  // Measured 2026-11-30: the widget iframe's src ended in "&keep=1", and on
+  // Chrome the proxy page ("MCP-UI Proxy") deletes `keep` and `uniq` from its
+  // own address with history.replaceState. Its location (434 characters) no
+  // longer equalled the src (441), so a displayed widget failed with "proxy
+  // frames 2, URL matches 0, handshakes 0, #vis-container 2".
+  it('prepares and reads a proxy that removed parameters from its own address', () => {
+    vi.useFakeTimers();
+    const address = `${url}?stable-origin=true&connect-src=https%3A%2F%2Fesm.sh`;
+    const src = `${address}&keep=1`;
+    const dom = new JSDOM('<body><div id="vis-container"><svg><text>Kept diagram</text></svg></div></body>', { url: address });
+    global.document = dom.window.document as any; global.window = dom.window as any;
+    prepareClaudeVisualizationFrame(name, src);
+    window.dispatchEvent(new dom.window.MessageEvent('message', { origin: 'https://claude.ai', source: dom.window.parent, data: { type: 'LLM_EXPORT_VISUALIZATION', token: name } }));
+    expect(document.documentElement.getAttribute('data-llm-export-visualization')).toBe(name);
+    expect(readClaudeVisualizationFrame(name, src)).toContain('Kept diagram');
+  });
+
+  it('leaves a frame on another path of the proxy origin alone', () => {
+    vi.useFakeTimers();
+    const dom = new JSDOM('<body><div id="vis-container"><svg><text>Other page</text></svg></div></body>', { url: 'https://test.claudemcpcontent.com/other' });
+    global.document = dom.window.document as any; global.window = dom.window as any;
+    prepareClaudeVisualizationFrame(name, url);
+    window.dispatchEvent(new dom.window.MessageEvent('message', { origin: 'https://claude.ai', source: dom.window.parent, data: { type: 'LLM_EXPORT_VISUALIZATION', token: name } }));
+    expect(document.documentElement.hasAttribute('data-llm-export-visualization')).toBe(false);
+    document.documentElement.setAttribute('data-llm-export-visualization', name);
+    expect(readClaudeVisualizationFrame(name, url)).toBeNull();
   });
 });

@@ -1,6 +1,17 @@
-/** A bounded handshake identifies a widget even when proxies share one URL. */
+/**
+ * A bounded handshake identifies a widget even when proxies share one URL.
+ *
+ * A frame is a candidate when it is on the proxy's origin and path. Its
+ * address is not compared with the iframe's src: measured 2026-11-30, on
+ * Chrome the proxy page deletes `keep` and `uniq` from its own address with
+ * history.replaceState. The widget document it writes into its child frame
+ * is on the same origin and path too: the failed export counted 2 proxy
+ * frames for one widget, whose frame had a single child. Only the frame the
+ * conversation posts the token to answers the handshake.
+ */
 export function prepareClaudeVisualizationFrame(token: string, frameUrl: string): void {
-  if (document.location.href !== frameUrl) return;
+  const wanted = new URL(frameUrl);
+  if (document.location.origin !== wanted.origin || document.location.pathname !== wanted.pathname) return;
   const root = document.documentElement;
   if (root.getAttribute('data-llm-export-visualization') === token || root.getAttribute('data-llm-export-preparing') === token) return;
   root.setAttribute('data-llm-export-preparing', token);
@@ -20,7 +31,9 @@ export function prepareClaudeVisualizationFrame(token: string, frameUrl: string)
 
 /** Runs inside the selected proxy, never in a tool/thinking panel. */
 export function readClaudeVisualizationFrame(token: string, frameUrl: string): string | null {
-  if (document.documentElement.getAttribute('data-llm-export-visualization') !== token || document.location.href !== frameUrl) return null;
+  const wanted = new URL(frameUrl);
+  if (document.documentElement.getAttribute('data-llm-export-visualization') !== token
+      || document.location.origin !== wanted.origin || document.location.pathname !== wanted.pathname) return null;
   // The proxy renders the visible widget in a same-origin about:blank child.
   const docs = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(frame => {
     try { return frame.contentDocument ? [frame.contentDocument] : []; } catch { return []; }
@@ -79,14 +92,13 @@ export function readClaudeVisualizationFrame(token: string, frameUrl: string): s
  * Only frames on the requested proxy origin and path answer; like the reader,
  * it looks into same-origin child documents for the widget container.
  */
-export function describeClaudeVisualizationFrame(token: string, frameUrl: string): { url: boolean; handshake: boolean; containers: number } | null {
+export function describeClaudeVisualizationFrame(token: string, frameUrl: string): { handshake: boolean; containers: number } | null {
   const wanted = new URL(frameUrl);
   if (document.location.origin !== wanted.origin || document.location.pathname !== wanted.pathname) return null;
   const docs = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(frame => {
     try { return frame.contentDocument ? [frame.contentDocument] : []; } catch { return []; }
   })];
   return {
-    url: document.location.href === frameUrl,
     handshake: document.documentElement.getAttribute('data-llm-export-visualization') === token,
     containers: docs.reduce((count, doc) => count + doc.querySelectorAll('#vis-container').length, 0),
   };
@@ -120,7 +132,7 @@ export async function collectClaudeVisualization(tabId: number, frameName: strin
     const states = (await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: describeClaudeVisualizationFrame, args: [frameName, frameUrl] }) ?? [])
       .flatMap(({ result }) => result ? [result] : []);
     const count = (test: (state: typeof states[number]) => boolean) => states.filter(test).length;
-    throw new Error(`Claude: the visualization did not finish loading (proxy frames ${states.length}, URL matches ${count(state => state.url)}, `
+    throw new Error(`Claude: the visualization did not finish loading (proxy frames ${states.length}, `
       + `handshakes ${count(state => state.handshake)}, #vis-container ${states.reduce((total, state) => total + state.containers, 0)}).`);
   } finally {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: clearClaudeVisualizationFrame, args: [frameName] });

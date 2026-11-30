@@ -1024,6 +1024,58 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  // Measured 2026-11-30 on claude.ai: the widget iframe's src ends in
+  // "&keep=1", and on Chrome the proxy page deletes `keep` and `uniq` from its
+  // own address before it renders, so its location no longer equals the src.
+  // The proxy below runs that page's own address code.
+  it('captures a Claude widget whose proxy removed parameters from its own address', async () => {
+    const proxyOrigin = 'https://test.claudemcpcontent.com';
+    const src = `${proxyOrigin}/mcp_apps?stable-origin=true&connect-src=https%3A%2F%2Fesm.sh&keep=1`;
+    const data = getClaudeConversation() as any;
+    data.chat_messages[1].content = [
+      { type: 'text', text: 'Before' },
+      { type: 'tool_use', name: 'mcp__visualize__show_widget', input: { title: 'agent_architecture' } },
+      { type: 'text', text: 'After' },
+    ];
+    const widget = '<div id="vis-container"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 400"><text x="20" y="40">Agent runtime</text></svg></div>';
+    const root = getClaudeHtml().replace('</body>', `<script>
+      const f=document.createElement('iframe');f.title='visualize: Agent architecture';
+      f.onload=()=>f.contentWindow.postMessage(${JSON.stringify(widget).replace(/</g, '\\u003c')},'${proxyOrigin}');
+      f.src='${src}';document.body.append(f);
+    </script></body>`);
+    const proxyPage = `<!doctype html><html><head><title>MCP-UI Proxy</title></head><body><iframe sandbox="allow-scripts allow-same-origin allow-forms"></iframe><script>
+      const ownAddress = new URL(location.href);
+      if (navigator.userAgent.includes('Chrome/') && (ownAddress.searchParams.has('keep') || ownAddress.searchParams.has('uniq'))) {
+        ownAddress.searchParams.delete('keep');
+        ownAddress.searchParams.delete('uniq');
+        try { history.replaceState(history.state, '', ownAddress.href); } catch (e) {}
+      }
+      addEventListener("message",e=>{if(typeof e.data!=="string")return;const d=document.querySelector("iframe").contentDocument;d.open();d.write(e.data);d.close();});
+    </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      const url = new URL(request.url());
+      if (request.url() === CLAUDE_URL) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: root });
+      else if (url.pathname === CLAUDE_API_PATH) void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+      else if (url.origin === proxyOrigin && url.pathname === '/mcp_apps') void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: proxyPage });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(CLAUDE_URL, { waitUntil: 'load' });
+      const proxyFrame = page.frames().find(frame => frame.url().startsWith(`${proxyOrigin}/mcp_apps`));
+      expect(proxyFrame?.url()).toBe(src.replace('&keep=1', ''));
+      const response = await exportCurrentPage(browser, CLAUDE_URL);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].warnings).toBeUndefined();
+      expect(records.find(r => r.role === 'assistant').content).toBe('Before\n\n[Artifact: agent_architecture.html]\n\nAfter');
+      const artifacts = records.filter(r => r._artifact);
+      expect(artifacts).toHaveLength(1);
+      expect(artifacts[0].content).toContain('Agent runtime');
+    } finally { page.off('request', intercept); await page.setRequestInterception(false); }
+  }, 30000);
+
   // The command/download layer is covered by background utility tests; the
   // regression above executes the built content script through Chrome's real
   // extension service worker and validates the returned JSONL end to end.
