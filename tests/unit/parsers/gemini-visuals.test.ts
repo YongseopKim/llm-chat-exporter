@@ -64,6 +64,17 @@ it('drops the follow-up suggestions Gemini shows under an answer', async () => {
   expect(result.warnings).toEqual([]);
 });
 
+// A second suggestion component: one question and a "예" button, measured on
+// the third answer of the same conversation (2026-11-30).
+const followUp = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><follow-up class="lm-enabled"><div class="follow-up-container hide-from-message-actions"><div class="follow-up-text gds-headline-s">본인의 주간 업무나 일상에서 에이전트에 맡길 만한 숨은 포인트가 있는지 점검해 볼까요?</div><div class="follow-up-button-container"><button class="follow-up-button lm-enabled"><gem-icon><mat-icon class="mat-icon notranslate" role="img"></mat-icon></gem-icon><span class="gds-body-m">예</span></button></div></div></follow-up></response-element></div>`;
+
+it('drops the single follow-up question Gemini shows under an answer', async () => {
+  const result = await read('<p>억지로 도입해도 관리 피로도만 높아질 뿐입니다.</p>' + followUp);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe('억지로 도입해도 관리 피로도만 높아질 뿐입니다.');
+  expect(result.warnings).toEqual([]);
+});
+
 it('leaves the page untouched while exporting', async () => {
   await read(intro + miniApp + elicitations);
 

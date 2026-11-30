@@ -35,11 +35,13 @@ const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
  * - `mini-app` is an interactive visual drawn in a cross-origin
  *   `*.scf.usercontent.goog` frame the page cannot read, so the export keeps a
  *   marker where it stood. It has no title in the page (measured 2026-11-30).
- * - `elicitations` are the follow-up questions Gemini suggests under an
- *   answer; they are page UI, not part of the answer.
+ * - `elicitations` (a question with several options) and `follow-up` (one
+ *   question with a "yes" button) are follow-up suggestions Gemini shows
+ *   under an answer, not part of it. Like `mini-app` and the citation chips,
+ *   they carry the class `hide-from-message-actions`.
  */
 function replaceAnswerWidgets(root: HTMLElement): void {
-  root.querySelectorAll('elicitations').forEach(ui => ui.remove());
+  root.querySelectorAll('elicitations, follow-up').forEach(ui => ui.remove());
   root.querySelectorAll('mini-app').forEach(app => {
     const marker = root.ownerDocument.createElement('p');
     marker.setAttribute('data-export-placeholder', '');

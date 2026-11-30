@@ -582,9 +582,11 @@ labels outside `.query-text-line` without deduplicating actual repeated text.
 Gemini interactive visuals (`mini-app`) render inside the answer Markdown, in a
 cross-origin `*.scf.usercontent.goog` frame. Write `[Visualization unavailable:
 Untitled]` where each one stood and add a metadata warning; the page gives the
-visual no title. Gemini's follow-up suggestions (`elicitations`) are page UI and
-are removed. The Gemini title comes from `document.title` (`<title> - Google
-Gemini`, or plain `Google Gemini` when untitled): on 2026-11-30 no
+visual no title. Gemini's follow-up suggestions (`elicitations`, and `follow-up`
+with a single question) are page UI and are removed; like `mini-app` and the
+citation chips they carry the class `hide-from-message-actions`. The Gemini
+title comes from `document.title` (`<title> - Google Gemini`, or plain
+`Google Gemini` when untitled): on 2026-11-30 no
 `span.conversation-title` existed, and the title appeared only in the sidebar list.
 Surf user avatars sit outside the prompt Markdown; exclude those controls while
 preserving prompt images. `images.asksurf.ai` is Surf's image CDN and may only
