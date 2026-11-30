@@ -21,19 +21,42 @@ export function exportMessageType(buildId: string): string {
   return `EXPORT_CONVERSATION:${buildId}`;
 }
 
-/** Inject the bundle unless this exact build is already running in the tab. */
+/**
+ * Inject the bundle unless this exact build is already running in the tab.
+ *
+ * A tab without any content script rejects the ping. A tab that holds only
+ * another build's script resolves it with undefined, and the export request
+ * too (measured in Chrome; tests/e2e/export-flow.test.ts). That happens when
+ * the bundle is rebuilt while the extension stays loaded: the worker and the
+ * page end up on different builds. So only a ping this build answers counts.
+ */
 export async function executeVersionedContentScript(
   tabId: number,
   buildId: string,
   dependencies: ContentScriptLoaderDependencies
 ): Promise<ExportResponse> {
+  let running = false;
   try {
-    await dependencies.sendMessage(tabId, { type: pingMessageType(buildId) });
+    const ping = (await dependencies.sendMessage(tabId, { type: pingMessageType(buildId) })) as
+      | { success?: boolean }
+      | undefined;
+    running = ping?.success === true;
   } catch {
-    await dependencies.inject(tabId);
+    // no content script in the tab
   }
+  if (!running) await dependencies.inject(tabId);
 
-  return (await dependencies.sendMessage(tabId, {
+  const response = (await dependencies.sendMessage(tabId, {
     type: exportMessageType(buildId),
-  })) as ExportResponse;
+  })) as ExportResponse | undefined;
+  if (!response) {
+    // The bundle that was just injected is not this build either: the worker
+    // still runs the build it started from, and the files are newer.
+    return {
+      success: false,
+      error: "The exporter in this page is a different build from the one the extension is running: the extension's files "
+        + 'changed after it was loaded. Reload the extension at chrome://extensions/ and try again.',
+    };
+  }
+  return response;
 }

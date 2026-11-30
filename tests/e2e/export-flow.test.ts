@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Browser, HTTPRequest, Page } from 'puppeteer';
 import { setupBrowser, createPage, closeBrowser, waitForFrames, SAFE_CONTENT_FRAME_SHIM } from './setup';
+import { executeVersionedContentScript } from '../../src/content-script-loader';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import capturedCodeBlocks from '../fixtures/chatgpt-current-code-blocks.json';
@@ -562,6 +563,121 @@ describe('E2E: Export Flow', () => {
       } finally { await preview.close(); }
     } finally {
       await worker.evaluate(() => { (globalThis as any).__restoreImageFetch(); delete (globalThis as any).__restoreImageFetch; });
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
+  // What the versioned loader (src/content-script-loader.ts) has to expect
+  // from Chrome. Seen 2026-11-30: the bundle was rebuilt while the extension
+  // stayed loaded, a tab still held the previous build's content script, and
+  // three exports failed with "Cannot read properties of undefined (reading
+  // 'success')".
+  it('gets no answer and no error from a tab that holds only another build', async () => {
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.isNavigationRequest() && request.url() === CURRENT_CHATGPT_DOM_URL) {
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: getCurrentChatGptHtml() });
+        return;
+      }
+      void request.continue();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(CURRENT_CHATGPT_DOM_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction('window.__currentChatReady === true');
+      const target = await browser.waitForTarget(t => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://'));
+      const worker = (await target.worker())!;
+
+      const outcome = await worker.evaluate(async (url) => {
+        const [tab] = await chrome.tabs.query({ url });
+        const ask = async (type: string) => {
+          try { return { answer: await chrome.tabs.sendMessage(tab.id!, { type }) }; }
+          catch (error) { return { threw: (error as Error).message }; }
+        };
+        const beforeInjection = await ask('PING_EXPORTER:another-build');
+        await chrome.scripting.executeScript({ target: { tabId: tab.id! }, files: ['dist/content.js'] });
+        return {
+          beforeInjection,
+          ping: await ask('PING_EXPORTER:another-build'),
+          exportRequest: await ask('EXPORT_CONVERSATION:another-build'),
+        };
+      }, CURRENT_CHATGPT_DOM_URL);
+
+      // No content script at all: the ping fails, which the loader already handled.
+      expect(outcome.beforeInjection).toEqual({ threw: 'Could not establish connection. Receiving end does not exist.' });
+      // A content script of a different build: both resolve, with nothing.
+      expect(outcome.ping).toEqual({ answer: undefined });
+      expect(outcome.exportRequest).toEqual({ answer: undefined });
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
+  // The loader itself, run here against Chrome's real messaging: the tab
+  // holds a listener that answers nothing, as another build's content script
+  // does (previous test), and the loader is given the build the bundle has.
+  it('exports from a tab that held only another build by injecting the current one', async () => {
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.isNavigationRequest() && request.url() === CURRENT_CHATGPT_DOM_URL) {
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: getCurrentChatGptHtml() });
+        return;
+      }
+      void request.continue();
+    };
+    page.on('request', intercept);
+    try {
+      const target = await browser.waitForTarget(t => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://'));
+      const worker = (await target.worker())!;
+      const tabId = async () => worker.evaluate(async (url) => (await chrome.tabs.query({ url }))[0].id!, CURRENT_CHATGPT_DOM_URL);
+      const inject = async (id: number) => {
+        await worker.evaluate(async (tab) => {
+          await chrome.scripting.executeScript({ target: { tabId: tab }, files: ['dist/content.js'] });
+        }, id);
+      };
+
+      // Which build is the bundle? Its content script records it in its world.
+      await page.goto(CURRENT_CHATGPT_DOM_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction('window.__currentChatReady === true');
+      await inject(await tabId());
+      const builds = await worker.evaluate(async (tab) => {
+        const [{ result }] = await chrome.scripting.executeScript({
+          target: { tabId: tab },
+          func: () => Array.from((window as unknown as { __llmChatExporterBuilds__: Set<string> }).__llmChatExporterBuilds__),
+        });
+        return result as string[];
+      }, await tabId());
+      expect(builds).toHaveLength(1);
+
+      // A fresh page whose only listener is silent.
+      await page.goto(CURRENT_CHATGPT_DOM_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction('window.__currentChatReady === true');
+      const id = await tabId();
+      await worker.evaluate(async (tab) => {
+        await chrome.scripting.executeScript({ target: { tabId: tab }, func: () => { chrome.runtime.onMessage.addListener(() => undefined); } });
+      }, id);
+      await waitForFrames(browser, CURRENT_CHATGPT_DOM_URL);
+
+      let injections = 0;
+      const response = await executeVersionedContentScript(id, builds[0], {
+        sendMessage: (tab, message) => worker.evaluate((t, m) => chrome.tabs.sendMessage(t, m), tab, message),
+        inject: async (tab) => { injections += 1; await inject(tab); },
+      });
+
+      expect(injections).toBe(1);
+      expect(response.success, response.error).toBe(true);
+      expect(response.messageCount).toBeGreaterThan(0);
+
+      // The same tab asked by a build that is not the bundle's: a plain error, not a crash.
+      const mismatch = await executeVersionedContentScript(id, 'not-the-bundle', {
+        sendMessage: (tab, message) => worker.evaluate((t, m) => chrome.tabs.sendMessage(t, m), tab, message),
+        inject,
+      });
+      expect(mismatch.success).toBe(false);
+      expect(mismatch.error).toContain('Reload the extension at chrome://extensions/');
+    } finally {
       page.off('request', intercept);
       await page.setRequestInterception(false);
     }

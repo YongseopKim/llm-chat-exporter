@@ -732,3 +732,17 @@ boundary. A rejected page Promise can lose its error in Chrome's result list;
 preserve HTTP status errors instead of replacing them with a missing-bytes
 message. A source file returning HTTP 404 is unavailable upstream, not a
 successful artifact. Keep its marker and clear warning.
+
+### A Rebuilt Bundle Under A Loaded Extension (2026-11-30)
+
+The worker and the content script address each other with the build id
+(`PING_EXPORTER:<id>`, `EXPORT_CONVERSATION:<id>`). Rebuilding `dist/` while
+the extension stays loaded leaves the worker and a tab on different builds:
+Chrome reads the files again when it restarts the worker or injects, but a tab
+keeps the script it has. Measured in Chrome (e2e): a message that only another
+build's listener received resolves with `undefined` and no error, where a tab
+without any content script rejects. Three exports failed that day with `Cannot
+read properties of undefined (reading 'success')`. The loader
+(`src/content-script-loader.ts`) injects unless this build answers its ping,
+and an export that still gets no answer returns an error that says to reload
+the extension.
