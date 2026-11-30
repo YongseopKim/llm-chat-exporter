@@ -30,11 +30,15 @@ function visibleLength(text: string | null | undefined): number {
  * Warn about messages whose exported HTML holds much less text than the
  * message element itself
  */
-function findShortExports(nodes: HTMLElement[], messages: ParsedMessage[]): string[] {
+function findShortExports(
+  nodes: HTMLElement[],
+  messages: ParsedMessage[],
+  pageText: (node: HTMLElement) => string | null
+): string[] {
   const warnings: string[] = [];
 
   nodes.forEach((node, index) => {
-    const shown = visibleLength(node.textContent);
+    const shown = visibleLength(pageText(node));
     if (shown < MIN_CHECKED_LENGTH) {
       return;
     }
@@ -111,6 +115,15 @@ export abstract class BaseParser implements ChatParser {
   }
 
   /**
+   * The text of a message element that its export is expected to hold, for
+   * the characters-on-the-page check. A parser that leaves page UI out of a
+   * message on purpose (thinking, screen reader labels) leaves it out here.
+   */
+  protected pageText(node: HTMLElement): string | null {
+    return node.textContent;
+  }
+
+  /**
    * Read the conversation from the page
    *
    * Scrolls every message into the DOM, parses each one, and flags messages
@@ -128,7 +141,7 @@ export abstract class BaseParser implements ChatParser {
       messages,
       title: this.getTitle(),
       project: this.getProjectInfo(),
-      warnings: [...this.loadingWarnings, ...findShortExports(nodes, messages)],
+      warnings: [...this.loadingWarnings, ...findShortExports(nodes, messages, (node) => this.pageText(node))],
     };
   }
 

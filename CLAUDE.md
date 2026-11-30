@@ -227,6 +227,7 @@ Virtualized rows, a paginated "Load earlier messages" button, thinking/tool step
 **Problem**: A selector that stops matching a message body exports an empty or truncated message with no error.
 **Solution**: Every export is checked against the page and the result carries `warnings` (meta line + notification titled "Exported with warnings"):
 - DOM parsers: a message (200+ characters) whose export holds under half of its element's text
+  - The element's text leaves out what the export drops on purpose (`pageText`). Gemini: thinking (`model-thoughts`, `spark-thinking-steps`) and screen reader labels; on 2026-12-01 an answer's thinking was 982 of its 1,314 characters and set off the warning although the body was complete.
 - Claude: the page's `aria-setsize` differing from the exported message count
 
 ### 5. Gemini Shadow DOM

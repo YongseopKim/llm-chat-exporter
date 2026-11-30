@@ -29,6 +29,8 @@ import { GEMINI_VISUAL_REQUEST, inertDocument } from '../../gemini-visual';
 
 /** Marks the placeholder left where an interactive visual stood; its value names the visual */
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
+/** Screen reader labels and thinking, which a message's export leaves out */
+const PAGE_UI = '.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts';
 
 /** The marker a visual keeps until, and unless, its frame hands over its document */
 const visualUnavailable = (title: string) => `[Visualization unavailable: ${title || 'Untitled'}]`;
@@ -194,6 +196,16 @@ export class GeminiParser extends BaseParser {
     });
   }
 
+  /**
+   * Thinking is not exported, so it is not answer text the export missed
+   * (2026-12-01: 982 of an answer's 1,314 characters were thinking steps).
+   */
+  protected override pageText(node: HTMLElement): string | null {
+    const copy = node.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll(`${PAGE_UI}, spark-thinking-steps`).forEach(ui => ui.remove());
+    return copy.textContent;
+  }
+
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
     // The response wrapper also contains its accessible label and thoughts.
     const body = role === 'assistant' ? node.querySelector<HTMLElement>('message-content .markdown') : null;
@@ -204,7 +216,7 @@ export class GeminiParser extends BaseParser {
     }
     const copy = node.cloneNode(true) as HTMLElement;
     if (role === 'assistant') this.replaceAnswerWidgets(copy, node);
-    copy.querySelectorAll('.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts').forEach(ui => ui.remove());
+    copy.querySelectorAll(PAGE_UI).forEach(ui => ui.remove());
     if (role === 'user' && copy.querySelector('.query-text-line')) {
       copy.querySelectorAll('h5').forEach(heading => {
         if (!heading.closest('.query-text-line, .markdown') && /^(?:말씀하신 내용|You said)(?:\s|$)/i.test(heading.textContent?.trim() || '')) heading.remove();
