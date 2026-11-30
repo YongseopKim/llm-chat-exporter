@@ -509,6 +509,40 @@ to the current answer's API URLs. Do not execute callbacks, inspect component
 code, or guess URLs from publisher labels.
 
 
+### ChatGPT Writing Blocks And Doubled Emphasis (2026-11-30)
+
+Measured on conversation `6b0d3a34` (three component-rendered answers). The
+page nests turns as `[data-rail-chat-transcript]` > `[data-virtualized-turn]` >
+`[data-turn-key]`, which the parser already read.
+
+- A writing block (`[data-client-defined-widget="writing_block"]` >
+  `[data-oai-writing-block-surface]`) is a boxed draft inside the answer. Its
+  `header` is a toolbar: a "페이지로 저장" button holding the placeholder title
+  "제목 없음" in an `aria-hidden` span, then "복사" and "편집기 열기", with icons
+  that reference the site's sprite sheet. Its text is an editor
+  (`contenteditable`) under `[data-markdown-copy-content="true"]`. The export
+  read "제목 없음" before each of the three blocks. A block is now a blockquote
+  in Markdown; header text the page does not hide (none observed) is kept as a
+  bold first line. The layout capture drops the emptied toolbar and
+  `contenteditable`.
+- `span[data-d-default-strong]` now holds a real `<strong>` (80 on the page)
+  and every title is `hN[data-d-weight="semibold"] > strong` (46, one of them
+  as two side by side). The export read `****text****` and `## **Title**`.
+  Nested emphasis is written once, and a heading that is bold all over gets
+  no markers. A heading in a typed prompt is the user's text and keeps its
+  markers (11 on that page).
+
+Replayed through the built extension (`CAPTURED_DIR=<directory>` makes
+`npm run test:captured` read samples from outside `samples/captured/`): 6
+messages, 3 layout artifacts, no warnings. Of the page's 595 text lines with 8
+or more letters, the 5 not in the export are page labels (the title, "ChatGPT
+답변:" three times, the disclaimer). Against the replay before the change,
+every line but one is the same once quote prefixes, the label and the extra
+markers are undone; the one is the title made of two `<strong>`, now without
+markers. Left as they are: the "Diagram icon" images of icon components (kept
+by the rule above, 30 of the 36 images) and a code block labelled "일반 텍스트",
+which exports as a fence without a language.
+
 ### ChatGPT Export Conversation Scope (2026-10-13)
 
 Resolve one visible `.thread-scroll-container` at export start and use that same

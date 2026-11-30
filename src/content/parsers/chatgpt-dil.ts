@@ -15,6 +15,25 @@ const STYLE_PROPERTIES = new Set([
   'stroke-width', 'vertical-align', 'border-collapse', 'table-layout',
 ]);
 
+/**
+ * A writing block is a boxed draft inside the answer (measured 2026-11-30).
+ * Its header is a toolbar: the placeholder title "제목 없음" sits in an
+ * aria-hidden span of the "save as page" button, beside copy and open buttons
+ * whose icons point at the site's sprite sheet. Its text is under
+ * [data-markdown-copy-content], in an editor.
+ */
+const WRITING_BLOCK = '[data-oai-writing-block-surface]';
+
+/**
+ * Empties the toolbar of what the page hides from assistive technology and
+ * returns the text left: none on the measured page, a real title if one shows.
+ */
+function writingBlockTitle(header: Element): string {
+  header.querySelectorAll('[aria-hidden="true"], svg').forEach(el => el.remove());
+  header.querySelectorAll('button').forEach(button => { if (!button.textContent?.trim()) button.remove(); });
+  return header.textContent?.trim() ?? '';
+}
+
 /** Normalize only rich answers; other platforms and legacy Markdown stay intact. */
 export function normalizeDil(root: HTMLElement): void {
   root.querySelectorAll('[data-markdown-copy="code-block"]').forEach(block => {
@@ -25,11 +44,38 @@ export function normalizeDil(root: HTMLElement): void {
     }
   });
   root.querySelectorAll('[data-d-component="favicon"], [data-d-component="button"], [data-markdown-copy="exclude"]').forEach(el => el.remove());
+  // A writing block is exported as a quote so its extent stays visible.
+  root.querySelectorAll<HTMLElement>(WRITING_BLOCK).forEach(surface => {
+    const content = surface.querySelector('[data-markdown-copy-content="true"]');
+    if (!content) return;
+    const quote = root.ownerDocument.createElement('blockquote');
+    const header = surface.querySelector('header');
+    const title = header && writingBlockTitle(header);
+    if (title) {
+      const line = root.ownerDocument.createElement('p');
+      const strong = root.ownerDocument.createElement('strong');
+      strong.textContent = title;
+      line.append(strong);
+      quote.append(line);
+    }
+    quote.append(...Array.from(content.childNodes));
+    surface.replaceWith(quote);
+  });
   root.querySelectorAll<HTMLElement>('[data-d-default-strong], [data-d-weight="bold"], [data-d-weight="semibold"]').forEach(el => {
     if (/^H[1-6]$/.test(el.tagName)) return;
     const strong = root.ownerDocument.createElement('strong');
     strong.append(...Array.from(el.childNodes));
     el.append(strong);
+  });
+  // The page can mark the same text twice: a default-strong component that
+  // already holds a <strong>, and a title whose whole text is <strong> (80
+  // and 46 on the page measured 2026-11-30, one title as two of them side by
+  // side). One pair of markers, and none for a heading that is bold all over.
+  root.querySelectorAll('strong strong, strong b, b strong, b b').forEach(inner => inner.replaceWith(...Array.from(inner.childNodes)));
+  root.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(heading => {
+    const parts = Array.from(heading.childNodes).filter(child => child.nodeType !== Node.TEXT_NODE || child.textContent?.trim());
+    const isBold = (child: ChildNode): child is Element => child instanceof Element && /^(?:STRONG|B)$/.test(child.tagName);
+    if (parts.length && parts.every(isBold)) parts.forEach(part => part.replaceWith(...Array.from(part.childNodes)));
   });
   root.querySelectorAll<HTMLElement>('svg[data-d-component="icon"]').forEach(el => {
     const image = root.ownerDocument.createElement('img');
@@ -87,6 +133,9 @@ export function captureDilHtml(source: HTMLElement): string {
     el.textContent = el.getAttribute('aria-checked') === 'true' ? '[x]' : '[ ]';
     el.removeAttribute('role');
   });
+  // The capture is a record: no dead toolbar, and no text to edit in place.
+  clone.querySelectorAll(`${WRITING_BLOCK} header`).forEach(header => { if (!writingBlockTitle(header)) header.remove(); });
+  clone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
   // Keep exactly the captured declarations, sharing repeated combinations.
   // Do this after removing controls so they do not leave unused CSS behind.
   const styles = new Map<string, string>();

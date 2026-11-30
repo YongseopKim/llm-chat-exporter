@@ -22,7 +22,11 @@ import { fileURLToPath } from 'url';
 import { launchOfflineBrowser, replayThroughExtension, type CapturedSample, type ReplayOptions } from './captured-replay';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SAMPLES = path.resolve(__dirname, '../../samples/captured');
+// CAPTURED_DIR=<directory> replays another set of samples, e.g. a second
+// conversation of a platform that samples/captured/ already has one of.
+const SAMPLES = process.env.CAPTURED_DIR
+  ? path.resolve(process.env.CAPTURED_DIR)
+  : path.resolve(__dirname, '../../samples/captured');
 const names = process.env.REPLAY_CAPTURED && fs.existsSync(SAMPLES)
   ? fs.readdirSync(SAMPLES).filter(name => /^llm-export-sample-[a-z]+\.json$/.test(name)).sort()
   : [];

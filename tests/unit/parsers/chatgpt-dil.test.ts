@@ -93,6 +93,103 @@ describe('ChatGPT rich response rendering', () => {
     expect(md).toContain('| Custody | Claim |');
   });
 
+  // Measured 2026-11-30 on conversation 6b0d3a34: a default-strong text
+  // component now holds a real <strong> (80 on that page) and every title
+  // holds one (46). The export read "****문제 발견****" and "## **Mode 1**".
+  it('writes emphasis once where the page marks it twice', () => {
+    const message = node();
+    message.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend',
+      '<p data-d-component="text"><span data-d-text-flow="" data-d-component="text" data-d-default-strong="" data-d-inline=""><strong>문제 발견</strong></span>을 먼저 한다.</p>'
+      + '<h2 data-d-text-flow="" data-d-component="title" data-d-size="lg" data-d-weight="semibold"><strong>Mode 1. Memory Activation</strong></h2>'
+      + '<h3 data-d-component="title" data-d-size="md" data-d-weight="semibold">Partly <strong>bold</strong> title</h3>'
+      // one title on that page was two <strong> elements side by side
+      + '<h2 data-d-component="title" data-d-size="xl" data-d-tabular-nums="" data-d-weight="semibold"><strong>8</strong><strong>. Conclusion</strong></h2>');
+    const before = message.outerHTML;
+
+    const md = htmlToMarkdown(new ChatGPTParser().parseNode(message).contentHtml!);
+
+    expect(md).toContain('**문제 발견**을 먼저 한다.');
+    expect(md).not.toContain('****');
+    expect(md).toMatch(/^## Mode 1\. Memory Activation$/m);
+    expect(md).toMatch(/^### Partly \*\*bold\*\* title$/m);
+    // (the converter escapes a leading "8." everywhere, so that it is not read as a list item)
+    expect(md).toMatch(/^## 8\\\. Conclusion$/m);
+    expect(md).toContain('**Legal rights**');
+    expect(message.outerHTML).toBe(before);
+  });
+
+  // Reduced from the same conversation: a "writing block" is a boxed draft
+  // inside the answer. Its header is a toolbar ("페이지로 저장" holding the
+  // placeholder title "제목 없음", "복사", "편집기 열기"); its text is under
+  // [data-markdown-copy-content]. The export read "제목 없음" before each of
+  // the three blocks and ran their text into the answer around them.
+  const writingBlock = (header = '') => `<div data-client-defined-widget="writing_block" data-id="61421"><div data-oai-writing-block-surface="" data-writing-block-variant="standard" data-markdown-copy="rich-block" data-markdown-copy-text="You are a facilitator." data-testid="chatgpt-writing-block">`
+    + `<div aria-hidden="true"></div><div><header><div><div>${header}<button type="button" aria-label="페이지로 저장" data-state="closed"><span aria-hidden="true"><span><span><span><svg aria-hidden="true" height="20" width="20"><use href="/cdn/assets/icons.svg#plus" fill="currentColor"></use></svg></span></span></span><span class="min-w-0 truncate"><span class="text-tertiary">제목 없음</span></span></span></button></div></div>`
+    + `<div><div><div><button type="button" aria-label="복사" data-state="closed"><svg aria-hidden="true"><use href="/cdn/assets/icons.svg#copy"></use></svg></button></div></div><button type="button" aria-label="편집기 열기" data-state="closed"><svg aria-hidden="true"><use href="/cdn/assets/icons.svg#open"></use></svg></button></div></header>`
+    + `<div><div></div><div><div class="relative"><div data-markdown-copy-content="true" dir="auto"><div class="editor writing-block-editor"><div contenteditable="true" aria-label="작성을 시작하세요" aria-multiline="true" role="textbox" translate="no" class="ProseMirror">`
+    + `<p dir="auto"><span>You are a facilitator.</span></p><p dir="auto"><span>Follow these rules.</span></p><ul data-spread="false"><li><p dir="auto"><span>Do not interview me.</span></p></li><li><p dir="auto"><span>Offer keywords.</span></p></li></ul>`
+    + `</div></div></div></div></div></div></div></div></div>`;
+
+  it('exports a writing block as a quoted block without its toolbar', () => {
+    const message = node();
+    message.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend',
+      '<p data-d-component="text">Before the block.</p>' + writingBlock() + '<p data-d-component="text">After the block.</p>');
+    const before = message.outerHTML;
+
+    const md = htmlToMarkdown(new ChatGPTParser().parseNode(message).contentHtml!);
+    const lines = md.split('\n').map(line => line.trimEnd());
+
+    expect(md).not.toContain('제목 없음');
+    const first = lines.indexOf('> You are a facilitator.');
+    expect(first).toBeGreaterThan(lines.indexOf('Before the block.'));
+    const quoted = lines.slice(first, lines.indexOf('After the block.')).filter(line => line.startsWith('>'));
+    expect(quoted.filter(line => line !== '>')).toEqual([
+      '> You are a facilitator.',
+      '> Follow these rules.',
+      '> -   Do not interview me.',
+      '> -   Offer keywords.',
+    ]);
+    expect(lines).toContain('After the block.');
+    expect(message.outerHTML).toBe(before);
+  });
+
+  // Not observed: every block on the measured page was untitled, with the
+  // placeholder inside an aria-hidden span. Header text the page does expose
+  // is kept, so a real title is not dropped without a trace.
+  it('keeps header text of a writing block that is not hidden from assistive technology', () => {
+    const message = node();
+    message.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend', writingBlock('<span>Interview prompt</span>'));
+
+    const md = htmlToMarkdown(new ChatGPTParser().parseNode(message).contentHtml!);
+
+    expect(md).toContain('> **Interview prompt**');
+    expect(md).not.toContain('제목 없음');
+  });
+
+  // The layout capture of that answer kept the three toolbars: 9 buttons whose
+  // icons point at the site's sprite sheet (/cdn/assets/icons-*.svg), the
+  // placeholder title, and text that could be edited in the saved file.
+  it('keeps a writing block in the layout capture without its toolbar or its editor', () => {
+    const message = node();
+    message.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend', writingBlock() + writingBlock('<span>Interview prompt</span>'));
+    const before = message.outerHTML;
+
+    const saved = new JSDOM(captureDilHtml(message)).window.document;
+    const blocks = Array.from(saved.querySelectorAll('[data-oai-writing-block-surface]'));
+
+    expect(blocks).toHaveLength(2);
+    for (const block of blocks) {
+      expect(block.textContent).toContain('You are a facilitator.');
+      expect(block.textContent).toContain('Offer keywords.');
+      expect(block.textContent).not.toContain('제목 없음');
+      expect(block.querySelector('use, [contenteditable]')).toBeNull();
+      expect(Array.from(block.querySelectorAll('button')).filter(button => !button.textContent!.trim())).toEqual([]);
+    }
+    expect(blocks[0].querySelector('header')).toBeNull();
+    expect(blocks[1].querySelector('header')!.textContent!.trim()).toBe('Interview prompt');
+    expect(message.outerHTML).toBe(before);
+  });
+
   it('keeps unchecked state and toolbar code language without changing the live answer', () => {
     const message = node();
     message.querySelector('[role="checkbox"]')!.setAttribute('aria-checked', 'false');
