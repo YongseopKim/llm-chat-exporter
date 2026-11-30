@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
-import { collectClaudeVisualization, readClaudeVisualizationFrame, prepareClaudeVisualizationFrame, clearClaudeVisualizationFrame } from '../../src/claude-visualization-frames';
+import { collectClaudeVisualization, readClaudeVisualizationFrame, prepareClaudeVisualizationFrame, clearClaudeVisualizationFrame, describeClaudeVisualizationFrame } from '../../src/claude-visualization-frames';
 
 const name = 'llm-export-visualization-test';
 const url = 'https://test.claudemcpcontent.com/mcp_apps';
@@ -60,5 +60,29 @@ describe('Claude visualization frames', () => {
     const failed = expect(collectClaudeVisualization(1, name, url)).rejects.toThrow('did not finish');
     await vi.advanceTimersByTimeAsync(5100);
     await failed;
+  });
+
+  // 2026-11-30: a displayed MCP widget failed with only "did not finish
+  // loading". The failure now says which step never happened.
+  it('says which step failed when the visualization cannot be read', async () => {
+    vi.useFakeTimers();
+    vi.mocked(chrome.scripting.executeScript).mockImplementation(async options =>
+      options.func === describeClaudeVisualizationFrame
+        ? [{ frameId: 1, result: { url: false, handshake: false, containers: 0 } }, { frameId: 0, result: null }]
+        : []);
+    const failed = expect(collectClaudeVisualization(1, name, url)).rejects.toThrow(
+      'Claude: the visualization did not finish loading (proxy frames 1, URL matches 0, handshakes 0, #vis-container 0).');
+    await vi.advanceTimersByTimeAsync(5100);
+    await failed;
+  });
+
+  it('describes only proxy frames on the requested origin and path', () => {
+    const frameUrl = `${url}?stable-origin=1&keep=1`;
+    const dom = new JSDOM('<body><div id="vis-container"><svg></svg></div></body>', { url: frameUrl });
+    global.document = dom.window.document as any; global.window = dom.window as any;
+    document.documentElement.setAttribute('data-llm-export-visualization', name);
+    expect(describeClaudeVisualizationFrame(name, frameUrl)).toEqual({ url: true, handshake: true, containers: 1 });
+    expect(describeClaudeVisualizationFrame('other', url)).toEqual({ url: false, handshake: false, containers: 1 });
+    expect(describeClaudeVisualizationFrame(name, 'https://other.claudemcpcontent.com/mcp_apps')).toBeNull();
   });
 });

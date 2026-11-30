@@ -74,6 +74,24 @@ export function readClaudeVisualizationFrame(token: string, frameUrl: string): s
   return '<!doctype html>\n' + shell.documentElement.outerHTML;
 }
 
+/**
+ * Runs in every frame when a capture fails, to say which step never happened.
+ * Only frames on the requested proxy origin and path answer; like the reader,
+ * it looks into same-origin child documents for the widget container.
+ */
+export function describeClaudeVisualizationFrame(token: string, frameUrl: string): { url: boolean; handshake: boolean; containers: number } | null {
+  const wanted = new URL(frameUrl);
+  if (document.location.origin !== wanted.origin || document.location.pathname !== wanted.pathname) return null;
+  const docs = [document, ...Array.from(document.querySelectorAll('iframe')).flatMap(frame => {
+    try { return frame.contentDocument ? [frame.contentDocument] : []; } catch { return []; }
+  })];
+  return {
+    url: document.location.href === frameUrl,
+    handshake: document.documentElement.getAttribute('data-llm-export-visualization') === token,
+    containers: docs.reduce((count, doc) => count + doc.querySelectorAll('#vis-container').length, 0),
+  };
+}
+
 export function clearClaudeVisualizationFrame(token: string): void {
   if (document.documentElement.getAttribute('data-llm-export-visualization') === token) document.documentElement.removeAttribute('data-llm-export-visualization');
   if (document.documentElement.getAttribute('data-llm-export-preparing') === token) document.documentElement.removeAttribute('data-llm-export-preparing');
@@ -98,8 +116,13 @@ export async function collectClaudeVisualization(tabId: number, frameName: strin
       if (matches.length > 1) throw new Error('Claude: ambiguous visualization frames.');
       await new Promise(resolve => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
+    // Before the markers are cleared: report which step never happened.
+    const states = (await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: describeClaudeVisualizationFrame, args: [frameName, frameUrl] }) ?? [])
+      .flatMap(({ result }) => result ? [result] : []);
+    const count = (test: (state: typeof states[number]) => boolean) => states.filter(test).length;
+    throw new Error(`Claude: the visualization did not finish loading (proxy frames ${states.length}, URL matches ${count(state => state.url)}, `
+      + `handshakes ${count(state => state.handshake)}, #vis-container ${states.reduce((total, state) => total + state.containers, 0)}).`);
   } finally {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: clearClaudeVisualizationFrame, args: [frameName] });
   }
-  throw new Error('Claude: the visualization did not finish loading.');
 }

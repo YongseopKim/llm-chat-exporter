@@ -401,6 +401,22 @@ export class ClaudeParser implements ChatParser {
       timestamp: message.created_at,
     }));
     const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings];
+    // Measured 2026-11-30: answers that used WebSearch/WebFetch came back with
+    // citations [] in every text block while the page showed their source
+    // chips (the page now loads conversations over an RPC). An answer can
+    // search and cite nothing, so the warning says what the API lacked.
+    const uncited = branch.flatMap((message, index) => {
+      const blocks = message.content ?? [];
+      const searched = blocks.some(block => block.type === 'tool_use' && /^web_?(?:search|fetch)$/i.test(block.name ?? ''));
+      const cited = blocks.some(block => block.type === 'text' && block.citations?.length);
+      return message.sender === 'assistant' && searched && !cited ? [index + 1] : [];
+    });
+    if (uncited.length) {
+      const numbers = uncited.length === 1 ? `message ${uncited[0]}`
+        : `messages ${uncited.slice(0, -1).join(', ')} and ${uncited[uncited.length - 1]}`;
+      const them = uncited.length === 1 ? 'it' : 'them';
+      warnings.push(`Claude: ${numbers} used web search, but the conversation API returned no source links for ${them}. If the page shows source chips for ${them}, those sources are missing from this export.`);
+    }
     let artifact = artifacts.latest();
     if (!artifact?.content.trim()) {
       const rendered = await this.readRenderedDocument();

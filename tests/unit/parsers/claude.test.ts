@@ -80,8 +80,10 @@ function conversation(overrides: Json = {}): Json {
         created_at: '2026-09-24T01:00:05.000000Z',
         content: [
           { type: 'thinking', thinking: 'private reasoning' },
-          { type: 'tool_use', name: 'web_search', input: { query: 'arc' } },
-          { type: 'tool_result', name: 'web_search', content: [{ type: 'text', text: 'raw results' }] },
+          // A tool whose blocks are skipped. Not a web search: an answer that
+          // searched the web and cites nothing gets a missing-sources warning.
+          { type: 'tool_use', name: 'conversation_search', input: { query: 'arc' } },
+          { type: 'tool_result', name: 'conversation_search', content: [{ type: 'text', text: 'raw results' }] },
           text('Arc is a layer-1 chain.'),
         ],
       }),
@@ -239,6 +241,40 @@ describe('ClaudeParser', () => {
       const result = await parser.readConversation();
       expect(result.messages[1].contentMarkdown).toBe('Before\n\n[Visualization unavailable: always_on_agent_reference_architecture]\n\nAfter');
       expect(result.warnings).toEqual([expect.stringContaining('always_on_agent_reference_architecture')]);
+    });
+
+    // Measured on the same conversation (2026-11-30): the API returned
+    // citations [] for every text block of all three answers, which had used
+    // WebSearch and WebFetch, while the page showed 17, 28 and 6 source chips.
+    // Blocks carry citations_grouping_mode "paragraph_end" whether or not they
+    // have sources, so only "searched but nothing cited" is a usable signal.
+    const search = (id: string) => [
+      { type: 'tool_use', id, name: 'WebSearch', input: { query: 'grok bot' } },
+      { type: 'tool_result', tool_use_id: id, name: 'WebSearch', content: [{ type: 'text', text: '#### Grok Bot\nhttps://docs.x.ai/grok-bot/overview.md' }] },
+    ];
+
+    it('warns when answers that searched the web came back with no sources', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ current_leaf_message_uuid: 'a3', chat_messages: [
+        message({ uuid: 'h0', content: [text('Compare them')] }),
+        message({ uuid: 'a1', sender: 'assistant', parent_message_uuid: 'h0', content: [...search('s1'), text('Intro'), text('Cited paragraph')] }),
+        message({ uuid: 'h2', parent_message_uuid: 'a1', content: [text('More')] }),
+        message({ uuid: 'a3', sender: 'assistant', parent_message_uuid: 'h2', content: [...search('s2'), text('Another')] }),
+      ] }) } });
+      const result = await parser.readConversation();
+      expect(result.messages[1].contentMarkdown).toBe('Intro\n\nCited paragraph');
+      expect(result.warnings).toEqual([
+        'Claude: messages 2 and 4 used web search, but the conversation API returned no source links for them. If the page shows source chips for them, those sources are missing from this export.',
+      ]);
+    });
+
+    it('does not warn when a searching answer has sources or an answer did not search', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ current_leaf_message_uuid: 'a3', chat_messages: [
+        message({ uuid: 'h0', content: [text('Hi')] }),
+        message({ uuid: 'a1', sender: 'assistant', parent_message_uuid: 'h0', content: [...search('s1'), text('Cited', [citation(0, 5, 'https://docs.x.ai/grok-bot/overview.md', 'Grok Bot')])] }),
+        message({ uuid: 'h2', parent_message_uuid: 'a1', content: [text('Thanks')] }),
+        message({ uuid: 'a3', sender: 'assistant', parent_message_uuid: 'h2', content: [text('Plain answer')] }),
+      ] }) } });
+      expect((await parser.readConversation()).warnings).toEqual([]);
     });
 
     it('exports a generated Markdown file report and preserves its tables and sources', async () => {
