@@ -55,6 +55,8 @@ npm install
 npm run build
 
 # Run all tests (388 tests)
+# The e2e tests start a Chrome with the extension loaded. It runs without a
+# window, so it does not take the keyboard focus; E2E_HEADFUL=1 shows it.
 npm test
 
 # Validate selector configuration

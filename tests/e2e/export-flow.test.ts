@@ -1,13 +1,12 @@
 /**
  * E2E 테스트: Extension 로딩 및 Export 플로우
  *
- * 주의: 이 테스트는 headless: false로 실행되며,
- * 실제 Chrome 창이 열립니다.
+ * 창 없이(headless) 실행됩니다. 실행 과정을 보려면 E2E_HEADFUL=1 (setup.ts).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Browser, HTTPRequest, Page } from 'puppeteer';
-import { setupBrowser, createPage, closeBrowser } from './setup';
+import { setupBrowser, createPage, closeBrowser, waitForFrames } from './setup';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import capturedCodeBlocks from '../fixtures/chatgpt-current-code-blocks.json';
@@ -272,6 +271,7 @@ async function exportCurrentPage(
   browser: Browser,
   expectedUrl: string
 ): Promise<ExportResponse> {
+  await waitForFrames(browser, expectedUrl);
   const serviceWorkerTarget =
     browser.targets().find(
       (target) =>

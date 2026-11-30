@@ -11,6 +11,33 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 /**
+ * Whether the test Chrome runs without a window
+ *
+ * A visible Chrome takes the keyboard focus every time a test file starts,
+ * which interrupts whoever is working on the machine. Chrome's current
+ * headless mode loads extensions, so no window is the default; set
+ * E2E_HEADFUL=1 to watch a run.
+ */
+export const HEADLESS = !process.env.E2E_HEADFUL;
+
+/**
+ * Wait until the page at `url` is drawing frames
+ *
+ * Scroll events are delivered with frames, and the fixtures mount their turns
+ * on scroll. Measured 2026-11-30 in a headless run of the whole export-flow
+ * file: right after a navigation one page drew 0 frames and delivered 0
+ * scroll events in 300 ms (24 and 1 when the same test ran alone), so the
+ * export walked a page that never answered. A page a person is looking at
+ * always draws.
+ */
+export async function waitForFrames(browser: Browser, url: string): Promise<void> {
+  const page = (await browser.pages()).find(candidate => candidate.url() === url);
+  await page?.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+}
+
+/**
  * Chrome Extension이 로드된 브라우저 인스턴스 생성
  */
 export async function setupBrowser(): Promise<Browser> {
@@ -18,7 +45,7 @@ export async function setupBrowser(): Promise<Browser> {
   const extensionPath = path.resolve(__dirname, '../../');
 
   const browser = await puppeteer.launch({
-    headless: false, // Extension은 headless 모드에서 로드 불가
+    headless: HEADLESS,
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,

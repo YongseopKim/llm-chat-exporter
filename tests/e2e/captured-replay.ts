@@ -21,6 +21,7 @@
 import puppeteer, { type Browser, type HTTPRequest } from 'puppeteer';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { HEADLESS, waitForFrames } from './setup';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION = path.resolve(__dirname, '../../');
@@ -112,7 +113,7 @@ function standInForSiteScripts(platform: string, extras: Record<string, any>): v
 
 export async function launchOfflineBrowser(): Promise<Browser> {
   return puppeteer.launch({
-    headless: false, // an extension does not load in headless mode
+    headless: HEADLESS,
     protocolTimeout: 300000,
     args: [
       `--disable-extensions-except=${EXTENSION}`,
@@ -147,7 +148,6 @@ async function requestExport(browser: Browser, url: string): Promise<{ success: 
 export async function replayThroughExtension(browser: Browser, sample: CapturedSample): Promise<ReplayResult> {
   const page = await browser.newPage();
   try {
-    await page.bringToFront();
     await page.setViewport({ width: sample.viewport[0], height: sample.viewport[1] });
     await page.setRequestInterception(true);
     page.on('request', (request: HTTPRequest) => {
@@ -173,6 +173,7 @@ export async function replayThroughExtension(browser: Browser, sample: CapturedS
       ? { pageCitations: sample.extras.pageCitations, fiberDepths: sample.extras.fiberDepths }
       : sample.extras;
     await page.evaluate(standInForSiteScripts, sample.platform, extras);
+    await waitForFrames(browser, page.url());
     const response = await requestExport(browser, page.url());
     const state = await page.evaluate(() => ({
       dialogClicks: (window as unknown as { __dialogClicks: number }).__dialogClicks,
