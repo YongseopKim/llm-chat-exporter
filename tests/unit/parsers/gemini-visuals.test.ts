@@ -5,15 +5,22 @@
  * interactive visual (`mini-app`) renders in a cross-origin
  * `*.scf.usercontent.goog` frame inside the answer's Markdown, and Gemini's
  * follow-up suggestions (`elicitations`) sit in the same Markdown container.
+ *
+ * The frame is asked for its document over a MessagePort; the script that
+ * answers inside it is covered by tests/unit/gemini-visual.test.ts and, in a
+ * real Chrome, by tests/e2e/export-flow.test.ts.
  */
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GeminiParser } from '../../../src/content/parsers/gemini';
 import { htmlToMarkdown } from '../../../src/content/converter';
 
+/** The shim's own host check: 50 characters, "-h" and a number */
+const FRAME_ORIGIN = `https://${'0a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
+
 const intro = '<p dir="ltr" data-path-to-node="30">아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.</p>';
 
-const miniApp = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><mini-app class="hide-from-message-actions"><div class="mini-app-placeholder shell-style-luminous"><div class="mini-app-container shell-style-luminous"><div class="floating-action-buttons"></div><web-preview class="code-content"><div class="container"><div><iframe title="미리보기" src="https://example.scf.usercontent.goog/gemini-code-immersive/shim.html"></iframe></div></div></web-preview><div class="mini-app-footer"><gem-icon-button><button aria-label="Share interactive visual"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></button></gem-icon-button><gem-icon-button><button aria-label="대화형 시각 자료 옵션 더보기"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></button></gem-icon-button><mat-menu></mat-menu></div></div></div></mini-app></response-element></div>`;
+const miniApp = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><mini-app class="hide-from-message-actions"><div class="mini-app-placeholder shell-style-luminous"><div class="mini-app-container shell-style-luminous"><div class="floating-action-buttons"></div><web-preview class="code-content"><div class="container"><div><iframe title="미리보기" sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" src="${FRAME_ORIGIN}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&amp;cache=1"></iframe></div></div></web-preview><div class="mini-app-footer"><gem-icon-button><button aria-label="Share interactive visual"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></button></gem-icon-button><gem-icon-button><button aria-label="대화형 시각 자료 옵션 더보기"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></button></gem-icon-button><mat-menu></mat-menu></div></div></div></mini-app></response-element></div>`;
 
 const elicitations = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><elicitations class="lm-enabled"><div hide-from-message-actions="" class="elicitations-container hide-from-message-actions"><div aria-level="2" role="heading" class="elicitations-message gds-headline-s">아키텍처의 특정 영역을 더 깊이 파고들어 볼까요?</div><button class="elicitation-item lm-enabled"><div class="elicitation-label gds-body-m">영구 실행(Durable Execution)과 클라우드 VM 비용 최적화 구조</div><div class="elicitation-button-icon"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></div></button></div></elicitations></response-element></div>`;
 
@@ -22,38 +29,146 @@ function conversation(answerHtml: string): string {
     <model-response><div class="response-container-content"><message-content><div class="markdown">${answerHtml}</div></message-content></div></model-response>`;
 }
 
-async function read(answerHtml: string) {
+type Answer = { title?: string; html?: string; error?: string } | null;
+/** One frame's answer, or a function of how many times it has been asked */
+type Reply = Answer | ((attempt: number) => Answer);
+
+/** What each visual's frame was asked, in page order */
+let asked: Array<{ data: unknown; targetOrigin: string }>;
+
+/**
+ * Read the conversation with one stand-in frame window per visual. A reply of
+ * null is a frame that never answers (no script of ours inside it).
+ */
+async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60) {
   document.body.innerHTML = conversation(answerHtml);
+  asked = [];
+  document.querySelectorAll('mini-app iframe').forEach((frame, index) => {
+    let attempts = 0;
+    Object.defineProperty(frame, 'contentWindow', {
+      value: {
+        postMessage(data: unknown, targetOrigin: string, transfer: MessagePort[]) {
+          attempts += 1;
+          if (attempts === 1) asked.push({ data, targetOrigin });
+          const reply = replies[index];
+          const answer = typeof reply === 'function' ? reply(attempts) : reply;
+          if (answer) transfer[0].postMessage(answer);
+        },
+      },
+    });
+  });
   const parser = new GeminiParser();
+  parser.visualTimeoutMs = timeoutMs;
   vi.spyOn(parser, 'loadAllMessages').mockResolvedValue();
   return parser.readConversation();
 }
+
+const staticPage = (text: string) => `<!doctype html>\n<html><head><title>t</title></head><body><h1>${text}</h1></body></html>`;
 
 let original: string;
 beforeEach(() => { original = document.body.innerHTML; });
 afterEach(() => { document.body.innerHTML = original; vi.restoreAllMocks(); });
 
-it('marks an interactive visual where it stood and warns that it was not exported', async () => {
-  const result = await read(intro + miniApp);
+it('exports an interactive visual as an artifact named after its title', async () => {
+  const html = staticPage('Step 4');
+  const result = await read(intro + miniApp + '<p>After</p>', [{ title: '에이전트 아키텍처 및 실행 생명주기 비교', html }]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
+    '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n' +
+      '[Artifact: 에이전트 아키텍처 및 실행 생명주기 비교.html]\n\nAfter'
+  );
+  expect(result.artifacts).toEqual([
+    { title: '에이전트 아키텍처 및 실행 생명주기 비교.html', version: 'rendered', content: html },
+  ]);
+  expect(result.warnings).toEqual([]);
+});
+
+it("asks only the visual's own frame, addressed to its content origin", async () => {
+  await read(intro + miniApp, [{ title: 'One', html: staticPage('one') }]);
+
+  expect(asked).toEqual([{ data: { type: 'LLM_EXPORT_GEMINI_VISUAL' }, targetOrigin: FRAME_ORIGIN }]);
+});
+
+it('gives each visual of one answer its own artifact, in page order', async () => {
+  const result = await read(intro + miniApp + '<p>Between</p>' + miniApp, [
+    { title: 'Lifecycle', html: staticPage('first') },
+    { title: 'Lifecycle', html: staticPage('second') },
+  ]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
+    '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n' +
+      '[Artifact: Lifecycle.html]\n\nBetween\n\n[Artifact: Lifecycle-2.html]'
+  );
+  expect(result.artifacts).toEqual([
+    { title: 'Lifecycle.html', version: 'rendered', content: staticPage('first') },
+    { title: 'Lifecycle-2.html', version: 'rendered', content: staticPage('second') },
+  ]);
+  expect(result.warnings).toEqual([]);
+});
+
+it('names a file safely when the title has path characters or is empty', async () => {
+  const result = await read(intro + miniApp + miniApp, [
+    { title: 'A/B: <draft> & "more"', html: staticPage('one') },
+    { title: '  ', html: staticPage('two') },
+  ]);
+
+  expect(result.artifacts?.map(artifact => artifact.title)).toEqual(['A_B_ _draft_ & _more_.html', 'visualization.html']);
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toContain('[Artifact: A_B_ _draft_ & _more_.html]');
+});
+
+it('marks a visual whose frame never answers and says why', async () => {
+  const result = await read(intro + miniApp, [null]);
 
   expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
     '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n[Visualization unavailable: Untitled]'
   );
+  expect(result.artifacts ?? []).toEqual([]);
   expect(result.warnings).toEqual([
-    'Gemini: message 2 has a visualization that could not be exported (Gemini renders it in a cross-origin frame).',
+    'Gemini: a visualization in message 2 could not be exported: its frame did not answer ' +
+      '(reload the Gemini page if the extension was installed or updated after the page was opened).',
   ]);
 });
 
-it('counts every visual in one answer in a single warning', async () => {
-  const result = await read(intro + miniApp + '<p>Between</p>' + miniApp);
+it('keeps asking while the visual is still drawing', async () => {
+  const html = staticPage('ready');
+  const result = await read(intro + miniApp, [
+    attempt => (attempt < 2 ? { error: 'the visual has drawn nothing yet' } : { title: 'Ready', html }),
+  ], 2000);
+
+  expect(result.artifacts).toEqual([{ title: 'Ready.html', version: 'rendered', content: html }]);
+  expect(result.warnings).toEqual([]);
+});
+
+it('reports what the frame last said when the visual never becomes ready', async () => {
+  const result = await read(intro + miniApp, [{ error: 'the visual has drawn nothing yet' }]);
+
+  expect(result.warnings).toEqual(['Gemini: a visualization in message 2 could not be exported: the visual has drawn nothing yet.']);
+});
+
+it('exports the visuals that answer and marks the one that does not', async () => {
+  const result = await read(intro + miniApp + '<p>Between</p>' + miniApp, [null, { title: 'Second', html: staticPage('second') }]);
 
   expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
     '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n' +
-      '[Visualization unavailable: Untitled]\n\nBetween\n\n[Visualization unavailable: Untitled]'
+      '[Visualization unavailable: Untitled]\n\nBetween\n\n[Artifact: Second.html]'
   );
-  expect(result.warnings).toEqual([
-    'Gemini: message 2 has 2 visualizations that could not be exported (Gemini renders them in a cross-origin frame).',
-  ]);
+  expect(result.artifacts).toEqual([{ title: 'Second.html', version: 'rendered', content: staticPage('second') }]);
+  expect(result.warnings).toHaveLength(1);
+});
+
+it('says so when the visual has no frame on the page', async () => {
+  const result = await read(intro + miniApp.replace(/<iframe\b[^>]*><\/iframe>/, ''), []);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toContain('[Visualization unavailable: Untitled]');
+  expect(result.warnings).toEqual(['Gemini: a visualization in message 2 could not be exported: its frame is not on the page.']);
+});
+
+it('does not ask a frame that is not a Gemini content frame', async () => {
+  const elsewhere = miniApp.replace(FRAME_ORIGIN, 'https://elsewhere.example');
+  const result = await read(intro + elsewhere, [{ title: 'X', html: staticPage('x') }]);
+
+  expect(asked).toEqual([]);
+  expect(result.warnings).toEqual(['Gemini: a visualization in message 2 could not be exported: its frame is not a Gemini content frame.']);
 });
 
 it('drops the follow-up suggestions Gemini shows under an answer', async () => {

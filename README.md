@@ -40,6 +40,7 @@ A Chrome Extension that exports conversations from ChatGPT, Claude, Gemini, Grok
 - **DOM Virtualization Handling**: Scrolls to load all messages before export
 - **Markdown Conversion**: Code blocks, tables, lists preserved accurately
 - **Deep Research**: ChatGPT iframe reports and Gemini completed reports are included in the associated assistant message. Gemini source links are appended under "Research sources". Keep the research app loaded until export finishes.
+- **Gemini Interactive Visuals**: The displayed view is saved as a static HTML artifact named after the visual. Reload the Gemini page once after installing or updating the extension; a visual in a page opened earlier is marked `[Visualization unavailable: Untitled]` with a warning.
 - **Mermaid Diagram Support**: Compatible with [Mermaid Preserving Renderer](https://github.com/YongseopKim/llm-chat-mermaid-renderer) extension
 - **Timestamp Preservation**: Message timestamps when available in DOM
 - **Configuration-Driven**: DOM selectors externalized for easy updates

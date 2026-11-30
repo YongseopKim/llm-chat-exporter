@@ -38,6 +38,34 @@ export async function waitForFrames(browser: Browser, url: string): Promise<void
 }
 
 /**
+ * Stand-in for the "SafeContentFrame" shim Gemini's visual frames load
+ *
+ * Read from the real page on 2026-11-30
+ * (`https://<hash>-h<n>.scf.usercontent.goog/gemini-code-immersive/shim.html`):
+ * it accepts one message from the origin named in its `?origin=` parameter,
+ * `{ body, mimeType, salt, ... }` with a MessagePort, and, when
+ * `unsafeDocumentWrite` is not set (Gemini does not set it), answers
+ * `{ type: 'msg', message: 'Reloading iframe' }` on the port and navigates
+ * itself to a blob: URL of the body. A message it cannot use gets
+ * `{ type: 'error', message }` on its port. The real page also checks that
+ * its host name is the hash of product, salt and origin; this one does not.
+ */
+export const SAFE_CONTENT_FRAME_SHIM = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>SafeContentFrame</title></head><body><script>
+  const trusted = new URL(location.href).searchParams.get('origin');
+  window.addEventListener('message', (event) => {
+    const port = event.ports[0];
+    try {
+      if (event.origin !== trusted) throw new Error('untrusted origin');
+      const { body, mimeType } = event.data;
+      if (typeof body !== 'string') throw new Error('Argument body is required and must be either a string or ArrayBuffer.');
+      const url = URL.createObjectURL(new Blob([body], { type: mimeType }));
+      if (port) port.postMessage({ type: 'msg', message: 'Reloading iframe' });
+      location.replace(url);
+    } catch (error) { if (port) port.postMessage({ type: 'error', message: error.message }); }
+  });
+</script></body></html>`;
+
+/**
  * Chrome Extension이 로드된 브라우저 인스턴스 생성
  */
 export async function setupBrowser(): Promise<Browser> {

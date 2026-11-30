@@ -291,6 +291,25 @@ A sample is a real conversation (and on Gemini includes the sidebar's chat
 titles), so the directory is in `.gitignore`. What is stored and what a replay
 cannot reproduce: `scripts/capture-page.ts`, `tests/e2e/captured-replay.ts`.
 
+### A Gemini visual's document (`llm-export-sample-gemini-visual.json`)
+
+The page cannot read its visual's frame, and Gemini has already sent the
+visual's document by the time a script can run. The sample of 2026-11-30 was
+made by hand in the page's console:
+
+1. Replace the `contentWindow` getter of `HTMLIFrameElement.prototype` so that
+   for a `*.scf.usercontent.goog` frame it returns a wrapper whose
+   `postMessage` records the message (an ArrayBuffer as base64 under
+   `__arrayBuffer`, undefined as `__undefined`) and passes it on.
+2. Click "새 채팅" and go back in history: the page draws the conversation
+   again without reloading, and sends the visual again.
+3. Save `{ frame: { src, ... }, toFrame: [{ at, data, ports }], fromFrame }`.
+
+`gemini-shim.html` beside it is the shim page itself, fetched without cookies
+from the frame's path on a made-up host of the same shape (the shim is the
+same file on every host). With both files the replay runs the real shim, which
+checks that its host is the hash of product, salt and origin.
+
 ---
 
 ## Update History

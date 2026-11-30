@@ -6,7 +6,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Browser, HTTPRequest, Page } from 'puppeteer';
-import { setupBrowser, createPage, closeBrowser, waitForFrames } from './setup';
+import { setupBrowser, createPage, closeBrowser, waitForFrames, SAFE_CONTENT_FRAME_SHIM } from './setup';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import capturedCodeBlocks from '../fixtures/chatgpt-current-code-blocks.json';
@@ -1073,6 +1073,87 @@ describe('E2E: Export Flow', () => {
       const artifacts = records.filter(r => r._artifact);
       expect(artifacts).toHaveLength(1);
       expect(artifacts[0].content).toContain('Agent runtime');
+    } finally { page.off('request', intercept); await page.setRequestInterception(false); }
+  }, 30000);
+
+  // Measured 2026-11-30 on gemini.google.com (conversation fabf48747c59f0ca):
+  // the visual's iframe points at a "SafeContentFrame" shim on a hashed
+  // *.scf.usercontent.goog host. Gemini posts the visual's whole HTML to it
+  // with a MessagePort and no `unsafeDocumentWrite`, and the shim navigates
+  // itself to a blob: URL of that HTML, then Gemini posts messages such as
+  // APPLY_THEME. chrome.scripting.executeScript cannot reach a blob: document
+  // ("Cannot access contents of the page"), so the extension's own script is
+  // declared for that origin with match_origin_as_fallback. The shim
+  // (SAFE_CONTENT_FRAME_SHIM in setup.ts) follows the real shim's blob path,
+  // including its error reply to a message without a body.
+  it('captures a Gemini visual from the blob document its content frame navigates to', async () => {
+    const GEMINI_URL = 'https://gemini.google.com/app/visual-test';
+    const frameOrigin = `https://${'0a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
+    const src = `${frameOrigin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&cache=1`;
+    const visual = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>에이전트 아키텍처 비교</title>
+      <style>.step { color: rgb(1, 2, 3); }</style>
+      <script>window.addEventListener('message', e => { if (e.data && e.data.type === 'APPLY_THEME') document.documentElement.setAttribute('data-theme', e.data.theme); });</script>
+      </head><body><div id="app"></div>
+      <script>document.getElementById('app').innerHTML = '<h1 class="step">Step 4 of 5</h1><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><text x="2" y="14">Durable execution</text></svg><button onclick="next()">Next</button>';</script>
+      </body></html>`;
+    const root = `<!doctype html><html><head><meta charset="utf-8"><title>차세대 AI 에이전트 비교 - Google Gemini</title></head><body><main>
+      <user-query><div class="query-text"><p class="query-text-line">구조를 보여줘</p></div></user-query>
+      <model-response><div class="response-container-content"><message-content><div class="markdown">
+        <p>Before</p>
+        <div class="attachment-container"><response-element><mini-app class="hide-from-message-actions"><web-preview class="code-content"><div class="container"><div>
+          <iframe id="visual" title="미리보기" allow="xr-spatial-tracking; web-share" sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" style="width:700px;height:300px"></iframe>
+        </div></div></web-preview><div class="mini-app-footer"><button aria-label="Share interactive visual"></button></div></mini-app></response-element></div>
+        <p>After</p>
+      </div></message-content></div></model-response></main>
+      <script>
+        const frame = document.getElementById('visual');
+        let sent = false;
+        frame.addEventListener('load', () => {
+          if (sent) { frame.contentWindow.postMessage({ type: 'APPLY_THEME', theme: 'light' }, '${frameOrigin}'); return; }
+          sent = true;
+          const channel = new MessageChannel();
+          frame.contentWindow.postMessage({ body: ${JSON.stringify(visual).replace(/</g, '\\u003c')}, mimeType: 'text/html; charset=utf-8', salt: new ArrayBuffer(32), urlFragment: undefined, unsafeDocumentWrite: undefined }, '${frameOrigin}', [channel.port2]);
+        });
+        frame.src = ${JSON.stringify(src)};
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url().startsWith('blob:')) { void request.continue(); return; }
+      const url = new URL(request.url());
+      if (request.url() === GEMINI_URL) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: root });
+      else if (url.origin === frameOrigin && url.pathname === '/gemini-code-immersive/shim.html') void request.respond({ status: 200, contentType: 'text/html', body: SAFE_CONTENT_FRAME_SHIM });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(GEMINI_URL, { waitUntil: 'load' });
+      // The visual is displayed: its frame left the shim for the blob document.
+      const deadline = Date.now() + 5000;
+      let visualFrame = page.frames().find(frame => frame.url().startsWith(`blob:${frameOrigin}/`));
+      while (!visualFrame && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        visualFrame = page.frames().find(frame => frame.url().startsWith(`blob:${frameOrigin}/`));
+      }
+      expect(visualFrame, 'the fixture frame navigated to its blob document').toBeDefined();
+
+      const response = await exportCurrentPage(browser, GEMINI_URL);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].platform).toBe('gemini');
+      expect(records[0].warnings).toBeUndefined();
+      expect(records.find(r => r.role === 'assistant').content).toBe('Before\n\n[Artifact: 에이전트 아키텍처 비교.html]\n\nAfter');
+      const artifacts = records.filter(r => r._artifact);
+      expect(artifacts).toHaveLength(1);
+      expect(artifacts[0].title).toBe('에이전트 아키텍처 비교.html');
+      expect(artifacts[0].version).toBe('rendered');
+      const captured: string = artifacts[0].content;
+      expect(captured).toContain('Step 4 of 5');
+      expect(captured).toContain('Durable execution');
+      expect(captured).toContain('data-theme="light"');
+      expect(captured).toContain('rgb(1, 2, 3)');
+      expect(captured).toContain('>Next</button>');
+      expect(captured).not.toContain('<script');
+      expect(captured).not.toContain('onclick');
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 

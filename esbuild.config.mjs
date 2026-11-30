@@ -31,21 +31,22 @@ async function build() {
     format: 'iife', // Content scripts need IIFE format
   });
 
+  // Declared content script for Gemini's visual frames (manifest.json)
+  const geminiVisualFrameContext = await esbuild.context({
+    ...commonOptions,
+    entryPoints: ['src/gemini-visual-frame.ts'],
+    outfile: 'dist/gemini-visual-frame.js',
+    format: 'iife',
+  });
+
+  const contexts = [backgroundContext, contentContext, geminiVisualFrameContext];
+
   if (isWatch) {
     console.log('Watching for changes...');
-    await Promise.all([
-      backgroundContext.watch(),
-      contentContext.watch(),
-    ]);
+    await Promise.all(contexts.map(context => context.watch()));
   } else {
-    await Promise.all([
-      backgroundContext.rebuild(),
-      contentContext.rebuild(),
-    ]);
-    await Promise.all([
-      backgroundContext.dispose(),
-      contentContext.dispose(),
-    ]);
+    await Promise.all(contexts.map(context => context.rebuild()));
+    await Promise.all(contexts.map(context => context.dispose()));
     console.log('Build complete!');
   }
 }

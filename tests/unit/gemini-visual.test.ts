@@ -1,0 +1,198 @@
+/**
+ * The script that runs inside Gemini's interactive-visual frame
+ *
+ * Measured 2026-11-30 on conversation fabf48747c59f0ca: the visual's document
+ * is a whole HTML page (232,276 characters, 20 inline scripts, 5 style
+ * elements, a title) that Gemini posts to a `*.scf.usercontent.goog` shim; the
+ * shim navigates itself to a blob: URL of it. After that Gemini posts
+ * messages such as `{ type: 'APPLY_THEME', theme: 'light' }` to the frame.
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  answerGeminiVisualRequests,
+  captureStaticDocument,
+  GEMINI_VISUAL_REQUEST,
+} from '../../src/gemini-visual';
+
+function documentOf(html: string): Document {
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  const doc = frame.contentDocument!;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  return doc;
+}
+
+afterEach(() => {
+  document.querySelectorAll('iframe').forEach(frame => frame.remove());
+  vi.restoreAllMocks();
+});
+
+describe('captureStaticDocument', () => {
+  it('keeps the displayed markup, its title and its style rules, without scripts', () => {
+    const doc = documentOf(`<!doctype html><html lang="ko" data-theme="light"><head><title>에이전트 비교</title>
+      <style>.step { color: rgb(1, 2, 3); }</style><script>window.runtime = true;</script></head>
+      <body class="inline"><div id="app"></div><script>document.getElementById('app').innerHTML = '<h1 class="step">Step 4</h1>';</script></body></html>`);
+    doc.getElementById('app')!.innerHTML = '<h1 class="step">Step 4</h1><svg viewBox="0 0 10 10"><text>Durable execution</text></svg>';
+
+    const html = captureStaticDocument(doc);
+    const captured = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(html.startsWith('<!doctype html>\n<html')).toBe(true);
+    expect(captured.title).toBe('에이전트 비교');
+    expect(captured.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(captured.body.className).toBe('inline');
+    expect(captured.querySelector('h1.step')?.textContent).toBe('Step 4');
+    expect(captured.querySelector('svg text')?.textContent).toBe('Durable execution');
+    expect(captured.querySelectorAll('script')).toHaveLength(0);
+    expect(captured.querySelector('style')?.textContent).toContain('.step');
+    expect(captured.querySelector('style')?.textContent).toContain('rgb(1, 2, 3)');
+  });
+
+  it('forbids scripts and network requests in the saved file', () => {
+    const html = captureStaticDocument(documentOf('<!doctype html><html><head><title>t</title></head><body><p>x</p></body></html>'));
+    const captured = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(captured.querySelector('meta[charset]')?.getAttribute('charset')).toBe('utf-8');
+    expect(captured.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'))
+      .toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+  });
+
+  it('removes event handlers, script URLs and embedded documents but keeps the controls it shows', () => {
+    const doc = documentOf(`<!doctype html><html><head><title>t</title><base href="https://elsewhere.example/">
+      <link rel="stylesheet" href="https://elsewhere.example/a.css"><meta http-equiv="refresh" content="0;url=https://elsewhere.example/"></head>
+      <body onload="start()"><button id="next" onclick="next()">Next</button><a id="go" href="javascript:run()">Go</a>
+      <iframe src="https://elsewhere.example/"></iframe><object data="x"></object><embed src="x"></body></html>`);
+
+    const captured = new DOMParser().parseFromString(captureStaticDocument(doc), 'text/html');
+
+    expect(captured.getElementById('next')?.textContent).toBe('Next');
+    expect(captured.getElementById('next')?.hasAttribute('onclick')).toBe(false);
+    expect(captured.body.hasAttribute('onload')).toBe(false);
+    expect(captured.getElementById('go')?.hasAttribute('href')).toBe(false);
+    expect(captured.querySelectorAll('iframe, object, embed, base, link, meta[http-equiv="refresh"]')).toHaveLength(0);
+  });
+
+  // Measured on the real visual: its styles import Google Fonts, and the saved
+  // file asked for that sheet (and was refused by its own policy).
+  it('leaves out rules that load another style sheet', () => {
+    const doc = documentOf(`<!doctype html><html><head><title>t</title>
+      <style>@import url("https://fonts.example/css2?family=Sans"); .kept { color: rgb(4, 5, 6); }</style></head><body><p class="kept">x</p></body></html>`);
+
+    const html = captureStaticDocument(doc);
+
+    expect(html).toContain('rgb(4, 5, 6)');
+    expect(html).not.toContain('@import');
+    expect(html).not.toContain('fonts.example');
+  });
+
+  it('writes what a canvas shows as an image', () => {
+    const doc = documentOf('<!doctype html><html><head><title>t</title></head><body><canvas id="chart" class="plot" width="20" height="10"></canvas></body></html>');
+    const view = doc.defaultView as unknown as { HTMLCanvasElement: typeof HTMLCanvasElement };
+    vi.spyOn(view.HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AAAA');
+
+    const captured = new DOMParser().parseFromString(captureStaticDocument(doc), 'text/html');
+
+    expect(captured.querySelectorAll('canvas')).toHaveLength(0);
+    const image = captured.querySelector<HTMLImageElement>('img#chart.plot');
+    expect(image?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('writes the current state of form controls', () => {
+    const doc = documentOf(`<!doctype html><html><head><title>t</title></head><body>
+      <input id="range" type="range" min="0" max="10" value="1"><input id="box" type="checkbox">
+      <select id="mode"><option value="a" selected>A</option><option value="b">B</option></select></body></html>`);
+    (doc.getElementById('range') as HTMLInputElement).value = '7';
+    (doc.getElementById('box') as HTMLInputElement).checked = true;
+    (doc.getElementById('mode') as HTMLSelectElement).value = 'b';
+
+    const captured = new DOMParser().parseFromString(captureStaticDocument(doc), 'text/html');
+
+    expect(captured.getElementById('range')?.getAttribute('value')).toBe('7');
+    expect(captured.getElementById('box')?.hasAttribute('checked')).toBe(true);
+    expect(captured.querySelector('option[value="a"]')?.hasAttribute('selected')).toBe(false);
+    expect(captured.querySelector('option[value="b"]')?.hasAttribute('selected')).toBe(true);
+  });
+
+  it('leaves the displayed document untouched', () => {
+    const doc = documentOf('<!doctype html><html><head><title>t</title><style>p{color:red}</style></head><body><p onclick="x()">x</p><script>1</script></body></html>');
+    const before = doc.documentElement.outerHTML;
+
+    captureStaticDocument(doc);
+
+    expect(doc.documentElement.outerHTML).toBe(before);
+  });
+});
+
+describe('answerGeminiVisualRequests', () => {
+  const GEMINI = 'https://gemini.google.com';
+  const widget = '<!doctype html><html><head><title>에이전트 비교</title></head><body><h1>Step 4</h1></body></html>';
+
+  function frameWindow(options: { html?: string; ancestors?: string[]; pathname?: string } = {}) {
+    const doc = documentOf(options.html ?? widget);
+    const listeners: Array<(event: unknown) => void> = [];
+    const parent = {};
+    const view = {
+      parent,
+      document: doc,
+      location: {
+        ancestorOrigins: options.ancestors ?? [GEMINI],
+        pathname: options.pathname ?? 'https://x.scf.usercontent.goog/8e19759f-4c0b-4e73-bb62-000000000000',
+      },
+      addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === 'message') listeners.push(listener); },
+    };
+    return { view: view as unknown as Window, parent, listeners };
+  }
+
+  function request(listeners: Array<(event: unknown) => void>, event: { source: unknown; origin: string; data: unknown }) {
+    const replies: unknown[] = [];
+    const port = { postMessage: (reply: unknown) => replies.push(reply) };
+    listeners.forEach(listener => listener({ ...event, ports: [port] }));
+    return replies;
+  }
+
+  it('answers the Gemini page with the title and the displayed document', () => {
+    const { view, parent, listeners } = frameWindow();
+    answerGeminiVisualRequests(view);
+
+    const replies = request(listeners, { source: parent, origin: GEMINI, data: { type: GEMINI_VISUAL_REQUEST } }) as Array<{ title: string; html: string }>;
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0].title).toBe('에이전트 비교');
+    expect(replies[0].html).toContain('<h1>Step 4</h1>');
+  });
+
+  it('ignores other messages, other senders and other origins', () => {
+    const { view, parent, listeners } = frameWindow();
+    answerGeminiVisualRequests(view);
+
+    expect(request(listeners, { source: parent, origin: GEMINI, data: { type: 'APPLY_THEME', theme: 'light' } })).toEqual([]);
+    expect(request(listeners, { source: {}, origin: GEMINI, data: { type: GEMINI_VISUAL_REQUEST } })).toEqual([]);
+    expect(request(listeners, { source: parent, origin: 'https://elsewhere.example', data: { type: GEMINI_VISUAL_REQUEST } })).toEqual([]);
+  });
+
+  it('does not listen in a content frame that some other site embeds', () => {
+    const { view, listeners } = frameWindow({ ancestors: ['https://elsewhere.example'] });
+
+    answerGeminiVisualRequests(view);
+
+    expect(listeners).toHaveLength(0);
+  });
+
+  it('stays silent while the frame is still the shim that waits for the visual', () => {
+    const { view, parent, listeners } = frameWindow({ pathname: '/gemini-code-immersive/shim.html' });
+    answerGeminiVisualRequests(view);
+
+    expect(request(listeners, { source: parent, origin: GEMINI, data: { type: GEMINI_VISUAL_REQUEST } })).toEqual([]);
+  });
+
+  it('says so when the visual has drawn nothing yet', () => {
+    const { view, parent, listeners } = frameWindow({ html: '<!doctype html><html><head><title>t</title><style>p{}</style></head><body><div id="app"></div><script>window.later = true;</script></body></html>' });
+    answerGeminiVisualRequests(view);
+
+    expect(request(listeners, { source: parent, origin: GEMINI, data: { type: GEMINI_VISUAL_REQUEST } }))
+      .toEqual([{ error: 'the visual has drawn nothing yet' }]);
+  });
+});

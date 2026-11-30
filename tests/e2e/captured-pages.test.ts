@@ -9,6 +9,9 @@
  * Each export is compared with <platform>.expected.json beside its sample. A
  * missing expectation is written from the first run (or any run with
  * UPDATE_CAPTURED=1): read it against the page before trusting it.
+ *
+ * DUMP_CAPTURED=<directory> also writes every exported artifact there, to
+ * open and compare with the page.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,7 +19,7 @@ import type { Browser } from 'puppeteer';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { launchOfflineBrowser, replayThroughExtension, type CapturedSample } from './captured-replay';
+import { launchOfflineBrowser, replayThroughExtension, type CapturedSample, type ReplayOptions } from './captured-replay';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SAMPLES = path.resolve(__dirname, '../../samples/captured');
@@ -53,13 +56,35 @@ describe.skipIf(names.length === 0)('captured pages replayed through the built e
 
   it.each(names)('%s exports what was verified for it', async (name) => {
     const sample = JSON.parse(fs.readFileSync(path.join(SAMPLES, name), 'utf8')) as CapturedSample;
+    const options: ReplayOptions = {};
+    const visualPath = path.join(SAMPLES, 'llm-export-sample-gemini-visual.json');
+    if (sample.platform === 'gemini' && fs.existsSync(visualPath)) {
+      options.geminiVisual = JSON.parse(fs.readFileSync(visualPath, 'utf8'));
+      const shimPath = path.join(SAMPLES, 'gemini-shim.html');
+      if (fs.existsSync(shimPath)) options.geminiShim = fs.readFileSync(shimPath, 'utf8');
+    }
 
-    const result = await replayThroughExtension(browser, sample);
+    const result = await replayThroughExtension(browser, sample, options);
 
     expect(result.error).toBeUndefined();
     expect(result.success).toBe(true);
     const exported = readExport(result.data!, result.warnings);
     expect(exported.messages.length).toBeGreaterThan(0);
+    const artifactRows = result.data!.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)).filter(row => row._artifact);
+    if (process.env.DUMP_CAPTURED) {
+      fs.mkdirSync(process.env.DUMP_CAPTURED, { recursive: true });
+      artifactRows.forEach((row, index) =>
+        fs.writeFileSync(path.join(process.env.DUMP_CAPTURED!, `${sample.platform}-${index + 1}.html`), row.content));
+    }
+    if (options.geminiVisual) {
+      // The visual's own document was drawn by its scripts in the replayed
+      // frame and handed over by the extension's script inside that frame.
+      const title = /<title>([^<]*)<\/title>/.exec(String(options.geminiVisual.toFrame[0].data.body))?.[1] ?? '';
+      const visual = artifactRows.find(row => row.title === `${title}.html`);
+      expect(visual, `an artifact named after the visual's title "${title}"`).toBeDefined();
+      expect(visual.content.length).toBeGreaterThan(1000);
+      expect(visual.content).not.toMatch(/<script|@import/i);
+    }
     // Every source dialog that was opened is closed again.
     expect(result.dialogClicks % 2).toBe(0);
     expect(result.openDialogs).toBe(0);

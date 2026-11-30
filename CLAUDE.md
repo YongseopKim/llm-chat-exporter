@@ -81,7 +81,7 @@ npm run watch
 # 4. Select the project root directory
 ```
 
-**Output**: `dist/background.js`, `dist/content.js`
+**Output**: `dist/background.js`, `dist/content.js`, `dist/gemini-visual-frame.js` (the one script declared in `manifest.json`; see "Gemini Interactive Visuals")
 
 ## Architecture Overview
 
@@ -317,7 +317,7 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 - **Browser**: Chrome desktop only (Manifest V3)
 - **Platforms**: `chatgpt.com`, `claude.ai`, `gemini.google.com`, `grok.com`
 - **Scope**: Single conversation per export (no batch/history export)
-- **Privacy**: Requests go to the chat site itself (Claude's conversation and project APIs, Grok's project file API, same-origin images), with the user's own session, plus the signed storage URL Grok's API returns for a project file, fetched without cookies. Image CDN reads go to images.openai.com for ChatGPT and assets.grok.com for Grok. Grok CDN requests use its existing session; ChatGPT CDN requests omit cookies. Claude visualization captures read already displayed claudemcpcontent.com frames locally.
+- **Privacy**: Requests go to the chat site itself (Claude's conversation and project APIs, Grok's project file API, same-origin images), with the user's own session, plus the signed storage URL Grok's API returns for a project file, fetched without cookies. Image CDN reads go to images.openai.com for ChatGPT and assets.grok.com for Grok. Grok CDN requests use its existing session; ChatGPT CDN requests omit cookies. Claude visualization captures read already displayed claudemcpcontent.com frames locally, and Gemini visual captures the already displayed `*.scf.usercontent.goog` frame.
 - **Images**: Embed same-origin images, images.openai.com ChatGPT images and assets.grok.com Grok images as data URIs in message Markdown and HTML artifacts, up to 5 MiB per image. Retain failed or unsupported URLs with metadata warnings. Only the corresponding provider's top-level page may request its CDN. If the Grok CDN rejects an extension request, retry in MAIN only while that exact image remains mounted in the Grok conversation.
 - **Timestamps**: Claude has real message times; DOM platforms fall back to export time
 - **Title**: Not extracted (removed in Phase 5 - unstable selectors across platforms)
@@ -599,7 +599,13 @@ A replay has no site scripts: Grok's dialog is put in and taken out by a click
 handler following the measured behavior, Claude's captured message objects are
 attached where the live page had them, and every other request gets a 404, so
 ChatGPT citation badges stay unresolved (16 warnings on the sample). Scrolling
-through virtualized history and frame captures are not exercised.
+through virtualized history and Claude's frame captures are not exercised. A
+Gemini visual is: with `llm-export-sample-gemini-visual.json` (the messages
+Gemini posted to the visual's frame; see `samples/README.md`) the frame's
+address is answered with the shim (`gemini-shim.html` if present, else a
+stand-in that follows its blob path) and the messages are posted as measured,
+so the visual's own scripts draw it. `DUMP_CAPTURED=<directory>` writes the
+exported artifacts there.
 
 Measured on 2026-11-30 with four conversations and the exports the installed
 extension had produced from them at 15:03 KST:
@@ -610,6 +616,70 @@ extension had produced from them at 15:03 KST:
 - Claude: identical once citation markers and definitions are removed; all 51
   citations the page held follow their cited span and point at their URL.
 - ChatGPT: prose identical once citation constructs are removed from both.
+
+### Gemini Interactive Visuals (2026-11-30)
+
+An interactive visual is exported as `[Artifact: <title>.html]` where it stood
+and an `_artifact` line (`version: "rendered"`) holding the displayed view as
+static HTML. Until 0.10.0 it was only marked `[Visualization unavailable:
+Untitled]`.
+
+Measured on `gemini.google.com/app/fabf48747c59f0ca`:
+- `mini-app` holds one iframe (title "미리보기", sandbox with `allow-scripts
+  allow-same-origin`) whose src is a "SafeContentFrame" shim,
+  `https://<50 characters>-h<number>.scf.usercontent.goog/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&cache=1`.
+  The host was the same on two page loads.
+- Gemini posts `{ body, mimeType, salt, urlFragment, unsafeDocumentWrite }` to
+  it with a MessagePort. `body` is the visual's whole HTML (232,276 characters,
+  20 inline scripts, no external script, 5 style elements, a `<title>`);
+  `unsafeDocumentWrite` is undefined, so the shim navigates itself to a blob:
+  URL of the body. 108 ms later, when the visual first reports its size, Gemini
+  posts `SUPPLEMENTAL_DATA_UPDATE`, `RESTORE_STATE` (the view the user left:
+  mode and step), `APPLY_THEME` and `initInlineMode`.
+- The page gives the visual no title; its document has one.
+
+What reaches a blob: document (measured in Chrome for Testing 131 with a
+scratch extension): `chrome.scripting.executeScript` does not ("Cannot access
+contents of the page", by `allFrames`, `frameIds` and `documentIds` alike), and
+`chrome.webNavigation.getAllFrames` does not list the frame. A content script
+declared with `match_origin_as_fallback` does run in it. So
+`dist/gemini-visual-frame.js` is declared in `manifest.json` for
+`https://*.scf.usercontent.goog/*`: the only script the extension does not
+inject on demand. It listens only when its parent is `https://gemini.google.com`
+and does nothing until asked. `fetch(location.href)` fails inside the blob
+document, so the original interactive source cannot be read back.
+
+The parser asks each visual's own iframe with a `LLM_EXPORT_GEMINI_VISUAL`
+message that carries a MessagePort, addressed to the frame's content origin;
+the frame script answers on the port with `document.title` and the static
+document (`src/gemini-visual.ts`). The port ties the answer to that iframe, so
+several visuals need no other bookkeeping. Of the window message listeners in
+that visual's document, the six that were read each check one
+`event.data.type` (`APPLY_THEME`, `MAKE_SCREENSHOT`, ...), which the request's
+type is not. The shim answers a request with an error on the port, which is
+ignored, and the frame is asked again every 300 ms for up to 5 seconds.
+
+The static document is a clone of the displayed DOM with: scripts, frames and
+event handlers removed; the style rules read from the style sheets (rules a
+script inserted included, `@import` left out); a canvas written as an image;
+form controls holding their current values; and a policy that forbids scripts
+and every network request. Controls stay visible and do nothing.
+
+A visual that cannot be read keeps `[Visualization unavailable: Untitled]` and
+adds a metadata warning with the reason. "its frame did not answer" means the
+extension's script is not in the frame: the page was opened before the
+extension was installed or reloaded. Reload the Gemini page.
+
+Verified in Chrome for Testing 131 by replaying the captured visual document
+through the real shim and the built extension (`npm run test:captured`): the
+artifact (112,761 characters, no script) opened without network shows the same
+tabs, step 5 of 5, diagram and detail card as a screenshot of the live page,
+and its text held the 8 labels checked from that screenshot. Not verified:
+other visuals (a canvas chart, one with open
+shadow roots, which a clone does not carry), and web fonts are not kept
+(Google Fonts is an `@import`). If Gemini switched to `unsafeDocumentWrite`,
+`document.open()` would remove the frame script's listener and the capture
+would time out with the warning above.
 
 ### Generated Files and Dashboard Capture
 
@@ -640,9 +710,8 @@ Gemini response wrappers contain accessibility labels and thinking. Read the
 answer's `message-content .markdown` when available. Remove prompt summary
 labels outside `.query-text-line` without deduplicating actual repeated text.
 Gemini interactive visuals (`mini-app`) render inside the answer Markdown, in a
-cross-origin `*.scf.usercontent.goog` frame. Write `[Visualization unavailable:
-Untitled]` where each one stood and add a metadata warning; the page gives the
-visual no title. Gemini's follow-up suggestions (`elicitations`, and `follow-up`
+cross-origin `*.scf.usercontent.goog` frame; see "Gemini Interactive Visuals".
+Gemini's follow-up suggestions (`elicitations`, and `follow-up`
 with a single question) are page UI and are removed; like `mini-app` and the
 citation chips they carry the class `hide-from-message-actions`. The Gemini
 title comes from `document.title` (`<title> - Google Gemini`, or plain

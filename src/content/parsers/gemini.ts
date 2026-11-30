@@ -22,39 +22,65 @@
  */
 
 import { BaseParser } from './base-parser';
-import type { Conversation } from './interface';
+import type { ArtifactData, Conversation } from './interface';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
+import { GEMINI_VISUAL_REQUEST } from '../../gemini-visual';
 
-/** Marks the placeholder left where an interactive visual stood */
+/** Marks the placeholder left where an interactive visual stood; its value names the visual */
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
 
-/**
- * Replace the page widgets inside an answer, in place.
- *
- * - `mini-app` is an interactive visual drawn in a cross-origin
- *   `*.scf.usercontent.goog` frame the page cannot read, so the export keeps a
- *   marker where it stood. It has no title in the page (measured 2026-11-30).
- * - `elicitations` (a question with several options) and `follow-up` (one
- *   question with a "yes" button) are follow-up suggestions Gemini shows
- *   under an answer, not part of it. Like `mini-app` and the citation chips,
- *   they carry the class `hide-from-message-actions`.
- */
-function replaceAnswerWidgets(root: HTMLElement): void {
-  root.querySelectorAll('elicitations, follow-up').forEach(ui => ui.remove());
-  root.querySelectorAll('mini-app').forEach(app => {
-    const marker = root.ownerDocument.createElement('p');
-    marker.setAttribute('data-export-placeholder', '');
-    marker.setAttribute(VISUAL_ATTRIBUTE, '');
-    marker.textContent = '[Visualization unavailable: Untitled]';
-    app.replaceWith(marker);
-  });
-}
+/** The marker a visual keeps until, and unless, its frame hands over its document */
+const VISUAL_UNAVAILABLE = '[Visualization unavailable: Untitled]';
 
-function prepareAnswer(body: HTMLElement): HTMLElement {
-  const copy = body.cloneNode(true) as HTMLElement;
-  replaceAnswerWidgets(copy);
-  return copy;
+const NOT_ANSWERED = 'its frame did not answer '
+  + '(reload the Gemini page if the extension was installed or updated after the page was opened)';
+
+/**
+ * Ask a visual's frame for its displayed document.
+ *
+ * The request carries a MessagePort and is addressed to the frame's content
+ * origin; the extension's script inside the frame (gemini-visual.ts) answers
+ * on the port. A frame that is still loading, or still drawing, is asked
+ * again until `timeoutMs` has passed. A port travels once, so every attempt
+ * has its own.
+ */
+function readVisualFrame(frame: HTMLIFrameElement | null, timeoutMs: number): Promise<{ title: string; html: string }> {
+  if (!frame) return Promise.reject(new Error('its frame is not on the page'));
+  let origin = '';
+  try {
+    const url = new URL(frame.getAttribute('src') ?? '');
+    if (url.protocol === 'https:' && /^[a-z0-9-]+\.scf\.usercontent\.goog$/.test(url.hostname)) origin = url.origin;
+  } catch { /* no usable address */ }
+  if (!origin) return Promise.reject(new Error('its frame is not a Gemini content frame'));
+
+  return new Promise((resolve, reject) => {
+    const ports: MessagePort[] = [];
+    let reason = NOT_ANSWERED;
+    const settle = (finish: () => void) => {
+      clearInterval(retry);
+      clearTimeout(limit);
+      ports.forEach(port => port.close());
+      finish();
+    };
+    const ask = () => {
+      const channel = new MessageChannel();
+      ports.push(channel.port1);
+      channel.port1.onmessage = (event: MessageEvent) => {
+        const reply = event.data as { title?: unknown; html?: unknown; error?: unknown } | null;
+        if (typeof reply?.html === 'string' && reply.html.trim()) {
+          const html = reply.html;
+          settle(() => resolve({ title: typeof reply.title === 'string' ? reply.title : '', html }));
+        } else if (typeof reply?.error === 'string') {
+          reason = reply.error;
+        }
+      };
+      frame.contentWindow?.postMessage({ type: GEMINI_VISUAL_REQUEST }, origin, [channel.port2]);
+    };
+    const retry = setInterval(ask, 300);
+    const limit = setTimeout(() => settle(() => reject(new Error(reason))), timeoutMs);
+    ask();
+  });
 }
 
 /**
@@ -64,16 +90,53 @@ function prepareAnswer(body: HTMLElement): HTMLElement {
  * All parsing logic is inherited from BaseParser with gemini configuration.
  */
 export class GeminiParser extends BaseParser {
+  /** How long a visual's frame is asked for its document */
+  visualTimeoutMs = 5000;
+
+  /** The frame of each visual a marker stands for, by the marker's value */
+  private readonly visualFrames = new Map<string, HTMLIFrameElement | null>();
+
   constructor() {
     super('gemini');
+  }
+
+  /**
+   * Replace the page widgets inside a copy of an answer, in place.
+   *
+   * - `mini-app` is an interactive visual drawn in a cross-origin
+   *   `*.scf.usercontent.goog` frame the page cannot read. The copy gets a
+   *   marker where it stood, and `readConversation` asks the frame of the
+   *   same visual in `live` for its document. The page gives the visual no
+   *   title; its document has one (measured 2026-11-30).
+   * - `elicitations` (a question with several options) and `follow-up` (one
+   *   question with a "yes" button) are follow-up suggestions Gemini shows
+   *   under an answer, not part of it. Like `mini-app` and the citation chips,
+   *   they carry the class `hide-from-message-actions`.
+   */
+  private replaceAnswerWidgets(copy: HTMLElement, live: HTMLElement): void {
+    copy.querySelectorAll('elicitations, follow-up').forEach(ui => ui.remove());
+    const apps = Array.from(live.querySelectorAll('mini-app'));
+    copy.querySelectorAll('mini-app').forEach((app, index) => {
+      const id = `visual-${this.visualFrames.size + 1}`;
+      this.visualFrames.set(id, apps[index]?.querySelector('iframe') ?? null);
+      const marker = copy.ownerDocument.createElement('p');
+      marker.setAttribute('data-export-placeholder', '');
+      marker.setAttribute(VISUAL_ATTRIBUTE, id);
+      marker.textContent = VISUAL_UNAVAILABLE;
+      app.replaceWith(marker);
+    });
   }
 
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
     // The response wrapper also contains its accessible label and thoughts.
     const body = role === 'assistant' ? node.querySelector<HTMLElement>('message-content .markdown') : null;
-    if (body) return reportHtml(prepareAnswer(body));
+    if (body) {
+      const answer = body.cloneNode(true) as HTMLElement;
+      this.replaceAnswerWidgets(answer, body);
+      return reportHtml(answer);
+    }
     const copy = node.cloneNode(true) as HTMLElement;
-    if (role === 'assistant') replaceAnswerWidgets(copy);
+    if (role === 'assistant') this.replaceAnswerWidgets(copy, node);
     copy.querySelectorAll('.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts').forEach(ui => ui.remove());
     if (role === 'user' && copy.querySelector('.query-text-line')) {
       copy.querySelectorAll('h5').forEach(heading => {
@@ -83,18 +146,49 @@ export class GeminiParser extends BaseParser {
     return super.extractContent(copy, role);
   }
 
-  override async readConversation(): Promise<Conversation> {
-    const conversation = await super.readConversation();
-    conversation.messages.forEach((message, index) => {
-      const count = new DOMParser().parseFromString(message.contentHtml ?? '', 'text/html')
-        .querySelectorAll(`[${VISUAL_ATTRIBUTE}]`).length;
-      if (count === 0) return;
-      const what = count === 1 ? 'a visualization' : `${count} visualizations`;
-      const it = count === 1 ? 'it' : 'them';
-      conversation.warnings.push(
-        `Gemini: message ${index + 1} has ${what} that could not be exported (Gemini renders ${it} in a cross-origin frame).`
+  /**
+   * Export each visual as an artifact and point its marker at the file.
+   *
+   * A visual whose frame does not hand over its document keeps the
+   * "unavailable" marker and adds a warning that says why.
+   */
+  private async exportVisuals(conversation: Conversation): Promise<void> {
+    const artifacts: ArtifactData[] = [];
+    const names = new Set<string>();
+    for (const [index, message] of conversation.messages.entries()) {
+      const ids = Array.from(
+        new DOMParser().parseFromString(message.contentHtml ?? '', 'text/html').querySelectorAll(`[${VISUAL_ATTRIBUTE}]`),
+        marker => marker.getAttribute(VISUAL_ATTRIBUTE) ?? ''
       );
-    });
+      for (const id of ids) {
+        try {
+          const visual = await readVisualFrame(this.visualFrames.get(id) ?? null, this.visualTimeoutMs);
+          const stem = visual.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'visualization';
+          let filename = `${stem}.html`;
+          for (let number = 2; names.has(filename); number++) filename = `${stem}-${number}.html`;
+          names.add(filename);
+          artifacts.push({ title: filename, version: 'rendered', content: visual.html });
+          // Only this marker's text changes; the rest of the message stays byte for byte.
+          const text = document.createElement('p');
+          text.textContent = `[Artifact: ${filename}]`;
+          message.contentHtml = (message.contentHtml ?? '').replace(
+            new RegExp(`(<p\\b[^>]*\\s${VISUAL_ATTRIBUTE}="${id}"[^>]*>)[^<]*(?=</p>)`),
+            (_match, open: string) => open + text.innerHTML
+          );
+        } catch (error) {
+          conversation.warnings.push(
+            `Gemini: a visualization in message ${index + 1} could not be exported: ${(error as Error).message}.`
+          );
+        }
+      }
+    }
+    if (artifacts.length) conversation.artifacts = [...(conversation.artifacts ?? []), ...artifacts];
+  }
+
+  override async readConversation(): Promise<Conversation> {
+    this.visualFrames.clear();
+    const conversation = await super.readConversation();
+    await this.exportVisuals(conversation);
     if (!document.querySelector('deep-research-confirmation-widget, deep-research-immersive-panel')) return conversation;
     const initialTitle = document.querySelector('deep-research-immersive-panel toolbar .title-text')?.textContent?.trim();
     const nodes = this.getMessageNodes();
