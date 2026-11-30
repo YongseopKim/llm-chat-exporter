@@ -701,10 +701,29 @@ script inserted included, `@import` left out); a canvas written as an image;
 form controls holding their current values; and a policy that forbids scripts
 and every network request. Controls stay visible and do nothing.
 
-A visual that cannot be read keeps `[Visualization unavailable: Untitled]` and
-adds a metadata warning with the reason. "its frame did not answer" means the
-extension's script is not in the frame: the page was opened before the
-extension was installed or reloaded. Reload the Gemini page.
+A frame that loaded before the extension could put its script in holds none,
+and nothing answers in it. Two exports from the user's own Gemini tab on
+2026-11-30 (18:58 and 21:29 KST) kept the marker with "its frame did not
+answer", while the same conversation opened in a new tab of the same Chrome
+answered at once (title, 114,780 characters, no script). Whether that tab had
+been reloaded in between is not known. The parser therefore loads such a frame
+again itself: when nothing has answered for 1.5 seconds, it sets the iframe's
+`src` again, once. Measured on the live page three times in a row: Gemini then
+removes the element holding the iframe and adds a new iframe 154 to 279 ms
+later, and the new frame answered 360 to 487 ms after the reload with the same
+view (114,780 characters each time). In one more run that was traced, the
+removal came 247 ms after the reload, within 3 ms of the old frame's `load`
+event, and the new frame answered at 575 ms. The parser looks the iframe up under its
+`mini-app` at every attempt, and the new frame gets the full 5 seconds. A frame
+whose script answers that the visual has drawn nothing yet is not loaded
+again. Not measured: whether a view the user changed in that session survives
+the rebuild (Gemini posts `RESTORE_STATE`; the view was not changed during the
+measurement), and the user's own tab, where the frame that would be loaded
+again is one without the script.
+
+A visual that still cannot be read keeps `[Visualization unavailable:
+Untitled]` and adds a metadata warning with the reason ("its frame did not
+answer, also after it was loaded again").
 
 Verified in Chrome for Testing 131 by replaying the captured visual document
 through the real shim and the built extension (`npm run test:captured`): the
@@ -714,8 +733,8 @@ and its text held the 8 labels checked from that screenshot. Not verified:
 other visuals (a canvas chart, one with open
 shadow roots, which a clone does not carry), and web fonts are not kept
 (Google Fonts is an `@import`). If Gemini switched to `unsafeDocumentWrite`,
-`document.open()` would remove the frame script's listener and the capture
-would time out with the warning above.
+`document.open()` would remove the frame script's listener, and the capture
+would load the frame again and then time out with the warning above.
 
 ### Generated Files and Dashboard Capture
 

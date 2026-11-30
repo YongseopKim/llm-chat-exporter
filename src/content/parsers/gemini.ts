@@ -33,37 +33,65 @@ const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
 /** The marker a visual keeps until, and unless, its frame hands over its document */
 const VISUAL_UNAVAILABLE = '[Visualization unavailable: Untitled]';
 
-const NOT_ANSWERED = 'its frame did not answer '
-  + '(reload the Gemini page if the extension was installed or updated after the page was opened)';
+/** How a visual's frame is asked: for how long, how often, and when a silent one is loaded again */
+interface VisualTiming { timeoutMs: number; reloadAfterMs: number; retryMs: number }
 
 /**
- * Ask a visual's frame for its displayed document.
+ * A visual's frame as it is on the page now, and the content origin its
+ * address names ('' when it is not a Gemini content frame). Looked up at
+ * every use: Gemini replaces the iframe when it loads again.
+ */
+function contentFrame(host: Element | null): { frame: HTMLIFrameElement | null; origin: string } {
+  const frame = host?.querySelector('iframe') ?? null;
+  let origin = '';
+  try {
+    const url = new URL(frame?.getAttribute('src') ?? '');
+    if (url.protocol === 'https:' && /^[a-z0-9-]+\.scf\.usercontent\.goog$/.test(url.hostname)) origin = url.origin;
+  } catch { /* no usable address */ }
+  return { frame, origin };
+}
+
+/**
+ * Ask a visual (`host` is its `mini-app`) for its displayed document.
  *
  * The request carries a MessagePort and is addressed to the frame's content
  * origin; the extension's script inside the frame (gemini-visual.ts) answers
  * on the port. A frame that is still loading, or still drawing, is asked
  * again until `timeoutMs` has passed. A port travels once, so every attempt
  * has its own.
+ *
+ * A frame in which nothing answers for `reloadAfterMs` is taken not to hold
+ * that script: it loaded before the extension could put one in (the page was
+ * open when the extension was installed or updated), and nothing can be
+ * injected into its blob: document afterwards. Such a frame is loaded again,
+ * once; for one that was only slow to load, that costs a redraw. Measured
+ * 2026-11-30, three times in a row: Gemini then removes the element holding
+ * the frame and adds a new iframe (154 to 279 ms later), which shows the same
+ * view and answered 360 to 487 ms after the reload. The new frame has the
+ * full `timeoutMs` to answer.
  */
-function readVisualFrame(frame: HTMLIFrameElement | null, timeoutMs: number): Promise<{ title: string; html: string }> {
-  if (!frame) return Promise.reject(new Error('its frame is not on the page'));
-  let origin = '';
-  try {
-    const url = new URL(frame.getAttribute('src') ?? '');
-    if (url.protocol === 'https:' && /^[a-z0-9-]+\.scf\.usercontent\.goog$/.test(url.hostname)) origin = url.origin;
-  } catch { /* no usable address */ }
-  if (!origin) return Promise.reject(new Error('its frame is not a Gemini content frame'));
+function readVisualFrame(host: Element | null, timing: VisualTiming): Promise<{ title: string; html: string }> {
+  const first = contentFrame(host);
+  if (!first.frame) return Promise.reject(new Error('its frame is not on the page'));
+  if (!first.origin) return Promise.reject(new Error('its frame is not a Gemini content frame'));
 
   return new Promise((resolve, reject) => {
     const ports: MessagePort[] = [];
-    let reason = NOT_ANSWERED;
+    let reason = 'its frame did not answer';
+    // Whether the script in the frame has answered at all, drawn or not
+    let heard = false;
     const settle = (finish: () => void) => {
       clearInterval(retry);
+      clearTimeout(reload);
       clearTimeout(limit);
       ports.forEach(port => port.close());
       finish();
     };
+    const giveUp = () => settle(() => reject(new Error(reason)));
     const ask = () => {
+      const { frame, origin } = contentFrame(host);
+      // Nothing to ask between the frame Gemini removed and the one it adds
+      if (!frame?.contentWindow || !origin) return;
       const channel = new MessageChannel();
       ports.push(channel.port1);
       channel.port1.onmessage = (event: MessageEvent) => {
@@ -72,13 +100,24 @@ function readVisualFrame(frame: HTMLIFrameElement | null, timeoutMs: number): Pr
           const html = reply.html;
           settle(() => resolve({ title: typeof reply.title === 'string' ? reply.title : '', html }));
         } else if (typeof reply?.error === 'string') {
+          heard = true;
           reason = reply.error;
         }
       };
-      frame.contentWindow?.postMessage({ type: GEMINI_VISUAL_REQUEST }, origin, [channel.port2]);
+      frame.contentWindow.postMessage({ type: GEMINI_VISUAL_REQUEST }, origin, [channel.port2]);
     };
-    const retry = setInterval(ask, 300);
-    const limit = setTimeout(() => settle(() => reject(new Error(reason))), timeoutMs);
+    const retry = setInterval(ask, timing.retryMs);
+    let limit = setTimeout(giveUp, timing.timeoutMs);
+    const reload = setTimeout(() => {
+      if (heard) return;
+      const { frame, origin } = contentFrame(host);
+      const src = frame?.getAttribute('src');
+      if (!frame || !origin || !src) return;
+      frame.setAttribute('src', src);
+      reason = 'its frame did not answer, also after it was loaded again (reloading the Gemini page may help)';
+      clearTimeout(limit);
+      limit = setTimeout(giveUp, timing.timeoutMs);
+    }, timing.reloadAfterMs);
     ask();
   });
 }
@@ -93,8 +132,14 @@ export class GeminiParser extends BaseParser {
   /** How long a visual's frame is asked for its document */
   visualTimeoutMs = 5000;
 
-  /** The frame of each visual a marker stands for, by the marker's value */
-  private readonly visualFrames = new Map<string, HTMLIFrameElement | null>();
+  /** After how long a frame in which nothing has answered is loaded again */
+  visualReloadAfterMs = 1500;
+
+  /** How often a visual's frame is asked again */
+  visualRetryMs = 300;
+
+  /** The `mini-app` of each visual a marker stands for, by the marker's value */
+  private readonly visualHosts = new Map<string, Element | null>();
 
   constructor() {
     super('gemini');
@@ -117,8 +162,8 @@ export class GeminiParser extends BaseParser {
     copy.querySelectorAll('elicitations, follow-up').forEach(ui => ui.remove());
     const apps = Array.from(live.querySelectorAll('mini-app'));
     copy.querySelectorAll('mini-app').forEach((app, index) => {
-      const id = `visual-${this.visualFrames.size + 1}`;
-      this.visualFrames.set(id, apps[index]?.querySelector('iframe') ?? null);
+      const id = `visual-${this.visualHosts.size + 1}`;
+      this.visualHosts.set(id, apps[index] ?? null);
       const marker = copy.ownerDocument.createElement('p');
       marker.setAttribute('data-export-placeholder', '');
       marker.setAttribute(VISUAL_ATTRIBUTE, id);
@@ -162,7 +207,9 @@ export class GeminiParser extends BaseParser {
       );
       for (const id of ids) {
         try {
-          const visual = await readVisualFrame(this.visualFrames.get(id) ?? null, this.visualTimeoutMs);
+          const visual = await readVisualFrame(this.visualHosts.get(id) ?? null, {
+            timeoutMs: this.visualTimeoutMs, reloadAfterMs: this.visualReloadAfterMs, retryMs: this.visualRetryMs,
+          });
           const stem = visual.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'visualization';
           let filename = `${stem}.html`;
           for (let number = 2; names.has(filename); number++) filename = `${stem}-${number}.html`;
@@ -186,7 +233,7 @@ export class GeminiParser extends BaseParser {
   }
 
   override async readConversation(): Promise<Conversation> {
-    this.visualFrames.clear();
+    this.visualHosts.clear();
     const conversation = await super.readConversation();
     await this.exportVisuals(conversation);
     if (!document.querySelector('deep-research-confirmation-widget, deep-research-immersive-panel')) return conversation;

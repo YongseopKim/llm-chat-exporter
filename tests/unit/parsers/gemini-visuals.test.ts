@@ -9,6 +9,12 @@
  * The frame is asked for its document over a MessagePort; the script that
  * answers inside it is covered by tests/unit/gemini-visual.test.ts and, in a
  * real Chrome, by tests/e2e/export-flow.test.ts.
+ *
+ * A frame that holds no script of ours never answers: its page was opened
+ * before the extension could put one in. Measured the same day, three times
+ * in a row: when a visual's frame loads again, Gemini removes the element
+ * that held it and adds a new iframe (154 to 279 ms later), and the new frame
+ * answered 360 to 487 ms after the reload with the same view.
  */
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,29 +42,61 @@ type Reply = Answer | ((attempt: number) => Answer);
 /** What each visual's frame was asked, in page order */
 let asked: Array<{ data: unknown; targetOrigin: string }>;
 
+/** How many times each visual's frame was loaded again, in page order */
+let reloads: number[];
+
+/** Give a frame a stand-in window that answers with `reply` (null: never) */
+function answerWith(frame: Element, reply: Reply, onFirstAsk: (data: unknown, targetOrigin: string) => void = () => {}): void {
+  let attempts = 0;
+  Object.defineProperty(frame, 'contentWindow', {
+    configurable: true,
+    value: {
+      postMessage(data: unknown, targetOrigin: string, transfer: MessagePort[]) {
+        attempts += 1;
+        if (attempts === 1) onFirstAsk(data, targetOrigin);
+        const answer = typeof reply === 'function' ? reply(attempts) : reply;
+        if (answer) transfer[0].postMessage(answer);
+      },
+    },
+  });
+}
+
 /**
  * Read the conversation with one stand-in frame window per visual. A reply of
  * null is a frame that never answers (no script of ours inside it).
+ *
+ * `rebuilt` is Gemini's measured reaction to a frame that loads again: the
+ * element holding it is replaced by one with a new iframe, which answers with
+ * the reply given for that visual. Without it a frame loaded again stays as
+ * silent as before.
  */
-async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60) {
+async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60, rebuilt: Reply[] = []) {
   document.body.innerHTML = conversation(answerHtml);
   asked = [];
+  reloads = [];
   document.querySelectorAll('mini-app iframe').forEach((frame, index) => {
-    let attempts = 0;
-    Object.defineProperty(frame, 'contentWindow', {
-      value: {
-        postMessage(data: unknown, targetOrigin: string, transfer: MessagePort[]) {
-          attempts += 1;
-          if (attempts === 1) asked.push({ data, targetOrigin });
-          const reply = replies[index];
-          const answer = typeof reply === 'function' ? reply(attempts) : reply;
-          if (answer) transfer[0].postMessage(answer);
-        },
-      },
-    });
+    reloads.push(0);
+    answerWith(frame, replies[index], (data, targetOrigin) => asked.push({ data, targetOrigin }));
+    const setAttribute = frame.setAttribute.bind(frame);
+    frame.setAttribute = (name: string, value: string) => {
+      setAttribute(name, value);
+      if (name !== 'src') return;
+      reloads[index] += 1;
+      if (rebuilt[index] === undefined) return;
+      setTimeout(() => {
+        const next = frame.cloneNode(false) as Element;
+        answerWith(next, rebuilt[index]);
+        const holder = frame.parentElement!;
+        const fresh = holder.cloneNode(false) as Element;
+        fresh.append(next);
+        holder.replaceWith(fresh);
+      }, 5);
+    };
   });
   const parser = new GeminiParser();
   parser.visualTimeoutMs = timeoutMs;
+  parser.visualReloadAfterMs = 20;
+  parser.visualRetryMs = 10;
   vi.spyOn(parser, 'loadAllMessages').mockResolvedValue();
   return parser.readConversation();
 }
@@ -116,17 +154,47 @@ it('names a file safely when the title has path characters or is empty', async (
   expect(htmlToMarkdown(result.messages[1].contentHtml)).toContain('[Artifact: A_B_ _draft_ & _more_.html]');
 });
 
-it('marks a visual whose frame never answers and says why', async () => {
+it('loads a frame that does not answer again and reads the frame Gemini puts in its place', async () => {
+  const html = staticPage('Step 5');
+  const result = await read(intro + miniApp + '<p>After</p>', [null], 60, [{ title: 'Lifecycle', html }]);
+
+  expect(reloads).toEqual([1]);
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
+    '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n[Artifact: Lifecycle.html]\n\nAfter'
+  );
+  expect(result.artifacts).toEqual([{ title: 'Lifecycle.html', version: 'rendered', content: html }]);
+  expect(result.warnings).toEqual([]);
+});
+
+it('waits for the new frame to draw after loading a silent one again', async () => {
+  const html = staticPage('ready');
+  const result = await read(intro + miniApp, [null], 200, [
+    attempt => (attempt < 3 ? { error: 'the visual has drawn nothing yet' } : { title: 'Ready', html }),
+  ]);
+
+  expect(reloads).toEqual([1]);
+  expect(result.artifacts).toEqual([{ title: 'Ready.html', version: 'rendered', content: html }]);
+  expect(result.warnings).toEqual([]);
+});
+
+it('marks a visual whose frame never answers, loaded again once, and says why', async () => {
   const result = await read(intro + miniApp, [null]);
 
+  expect(reloads).toEqual([1]);
   expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
     '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n[Visualization unavailable: Untitled]'
   );
   expect(result.artifacts ?? []).toEqual([]);
   expect(result.warnings).toEqual([
-    'Gemini: a visualization in message 2 could not be exported: its frame did not answer ' +
-      '(reload the Gemini page if the extension was installed or updated after the page was opened).',
+    'Gemini: a visualization in message 2 could not be exported: its frame did not answer, ' +
+      'also after it was loaded again (reloading the Gemini page may help).',
   ]);
+});
+
+it('does not load a frame again when it answers at once', async () => {
+  await read(intro + miniApp, [{ title: 'One', html: staticPage('one') }]);
+
+  expect(reloads).toEqual([0]);
 });
 
 it('keeps asking while the visual is still drawing', async () => {
@@ -135,6 +203,8 @@ it('keeps asking while the visual is still drawing', async () => {
     attempt => (attempt < 2 ? { error: 'the visual has drawn nothing yet' } : { title: 'Ready', html }),
   ], 2000);
 
+  // It holds our script and is only not done drawing: nothing to load again
+  expect(reloads).toEqual([0]);
   expect(result.artifacts).toEqual([{ title: 'Ready.html', version: 'rendered', content: html }]);
   expect(result.warnings).toEqual([]);
 });
@@ -142,6 +212,7 @@ it('keeps asking while the visual is still drawing', async () => {
 it('reports what the frame last said when the visual never becomes ready', async () => {
   const result = await read(intro + miniApp, [{ error: 'the visual has drawn nothing yet' }]);
 
+  expect(reloads).toEqual([0]);
   expect(result.warnings).toEqual(['Gemini: a visualization in message 2 could not be exported: the visual has drawn nothing yet.']);
 });
 

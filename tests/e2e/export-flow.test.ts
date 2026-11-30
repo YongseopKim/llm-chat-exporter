@@ -1273,6 +1273,84 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  // Measured 2026-11-30: two exports from a Gemini tab kept "[Visualization
+  // unavailable]" because its frame did not answer, while the same
+  // conversation opened in a new tab answered at once. A frame only holds the
+  // extension's script if it loaded after the extension did. Also measured,
+  // three times in a row: when a visual's frame loads again, Gemini removes
+  // the element holding it and adds a new iframe 154 to 279 ms later, which
+  // answered 360 to 487 ms after the reload. Here the first frame stays on
+  // the shim, where the extension's script keeps silent, and the page reacts
+  // to its second load as Gemini does.
+  it('loads a silent Gemini visual frame again and captures the frame the page puts in its place', async () => {
+    const GEMINI_URL = 'https://gemini.google.com/app/visual-stale-test';
+    const frameOrigin = `https://${'0a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
+    const src = `${frameOrigin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&cache=1`;
+    const visual = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>실행 생명주기</title></head>
+      <body><h1>Step 5 of 5</h1><script>document.body.append(Object.assign(document.createElement('p'), { textContent: 'Policy engine' }));</script></body></html>`;
+    const root = `<!doctype html><html><head><meta charset="utf-8"><title>차세대 AI 에이전트 비교 - Google Gemini</title></head><body><main>
+      <user-query><div class="query-text"><p class="query-text-line">구조를 보여줘</p></div></user-query>
+      <model-response><div class="response-container-content"><message-content><div class="markdown">
+        <p>Before</p>
+        <div class="attachment-container"><response-element><mini-app class="hide-from-message-actions"><web-preview class="code-content"><div class="container"><div>
+          <iframe id="stale" title="미리보기" sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" style="width:700px;height:300px"></iframe>
+        </div></div></web-preview></mini-app></response-element></div>
+        <p>After</p>
+      </div></message-content></div></model-response></main>
+      <script>
+        window.staleLoads = 0;
+        const stale = document.getElementById('stale');
+        stale.addEventListener('load', () => {
+          window.staleLoads += 1;
+          if (window.staleLoads === 1) return;
+          setTimeout(() => {
+            const next = stale.cloneNode(false);
+            next.id = 'rebuilt';
+            let fed = false;
+            next.addEventListener('load', () => {
+              if (fed) return;
+              fed = true;
+              const channel = new MessageChannel();
+              next.contentWindow.postMessage({ body: ${JSON.stringify(visual).replace(/</g, '\\u003c')}, mimeType: 'text/html; charset=utf-8', salt: new ArrayBuffer(32), urlFragment: undefined, unsafeDocumentWrite: undefined }, '${frameOrigin}', [channel.port2]);
+            });
+            const holder = document.createElement('div');
+            holder.append(next);
+            stale.parentElement.replaceWith(holder);
+          }, 200);
+        });
+        stale.src = ${JSON.stringify(src)};
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url().startsWith('blob:')) { void request.continue(); return; }
+      const url = new URL(request.url());
+      if (request.url() === GEMINI_URL) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: root });
+      else if (url.origin === frameOrigin && url.pathname === '/gemini-code-immersive/shim.html') void request.respond({ status: 200, contentType: 'text/html', body: SAFE_CONTENT_FRAME_SHIM });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(GEMINI_URL, { waitUntil: 'load' });
+      await page.waitForFunction(() => (window as unknown as { staleLoads: number }).staleLoads === 1, { timeout: 5000 });
+
+      const response = await exportCurrentPage(browser, GEMINI_URL);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].warnings).toBeUndefined();
+      expect(records.find(r => r.role === 'assistant').content).toBe('Before\n\n[Artifact: 실행 생명주기.html]\n\nAfter');
+      const artifacts = records.filter(r => r._artifact);
+      expect(artifacts).toHaveLength(1);
+      expect(artifacts[0].content).toContain('Step 5 of 5');
+      expect(artifacts[0].content).toContain('Policy engine');
+      expect(artifacts[0].content).not.toContain('<script');
+      // The stale frame was loaded again once, and the page's new frame is the one left
+      expect(await page.evaluate(() => [
+        (window as unknown as { staleLoads: number }).staleLoads,
+        Array.from(document.querySelectorAll('mini-app iframe'), frame => frame.id).join(','),
+      ])).toEqual([2, 'rebuilt']);
+    } finally { page.off('request', intercept); await page.setRequestInterception(false); }
+  }, 30000);
+
   // The command/download layer is covered by background utility tests; the
   // regression above executes the built content script through Chrome's real
   // extension service worker and validates the returned JSONL end to end.
