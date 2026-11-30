@@ -805,6 +805,15 @@ success and failure. Never guess private file APIs. Keep warnings when neither
 a download nor a source viewer is readable.
 User-uploaded attachment contents remain excluded.
 
+A ChatGPT source badge is not a file card (measured 2026-12-01 on
+`chatgpt.com/c/6b0d8982-8850-83ec-bf01-c453089ada19`). The badge of a
+component-rendered answer is `[data-d-component="popover-trigger"][role="button"]`
+named after the site, and "Channel.io", "60hz.io" and "stayge.io" read like
+filenames: the live export of 0.10.7 appended `[Artifact: Channel.io]` and two
+more to the answer, with a warning each. Those triggers are not file controls.
+A replay did not show it: files are read during the scroll walk, which a
+replay does not run.
+
 Claude generated code file viewers can supply rendered Code text when download
 bytes are unavailable. Label that fallback `version: "rendered"` and warn.
 Restore the previous viewer and mode. Dashboard capture matches the exact

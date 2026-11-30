@@ -19,6 +19,16 @@ describe('generated file links', () => {
     expect(files[0].control).toBe(node.querySelector('[aria-label="Download results.xlsx"]'));
   });
 
+  // Conversation 6b0d8982 (2026-12-01): a source badge of a component-rendered
+  // answer is a role="button" popover trigger labelled with the site's name,
+  // which can read like a filename. The live export added "[Artifact: Channel.io]",
+  // "[Artifact: 60hz.io]" and "[Artifact: stayge.io]" and a warning for each.
+  it('does not take a source badge labelled with a domain for a file', () => {
+    const badge = (name: string) => `<span data-d-component="popover-trigger" data-d-inline="" data-d-inline-text="" role="button" tabindex="0" type="button" aria-haspopup="dialog" aria-expanded="false" data-state="closed"><span data-d-component="box"><div data-d-component="badge" data-pill=""><span><div data-d-component="favicon" role="presentation"><img src="https://www.google.com/s2/favicons?domain=https://${name.toLowerCase()}&amp;sz=32"></div></span><span><span data-d-component="text" data-d-truncate="true">${name}</span></span></div></span></span>`;
+    const node = root(`<p>원문 ${badge('Channel.io')} ${badge('60hz.io')}</p><button aria-label="results.xlsx 미리보기 열기"></button>`);
+    expect(generatedFiles(node).map(file => file.title)).toEqual(['results.xlsx']);
+  });
+
   it('reads visible filename text when a preview control has no aria-label', () => {
     expect(generatedFiles(root('<button><span>results.xlsx</span><span>미리보기 열기</span></button><div role="link">backtest.py 미리보기 열기</div>')).map(file => file.title))
       .toEqual(['results.xlsx', 'backtest.py']);
