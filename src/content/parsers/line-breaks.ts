@@ -14,6 +14,11 @@ function hasLineBreakInText(element: Element): boolean {
   });
 }
 
+/** Whether the page shows this element's "\n" characters as line breaks */
+export function keepsLineBreaks(element: Element): boolean {
+  return KEEPS_LINE_BREAKS.has(element.ownerDocument.defaultView?.getComputedStyle(element).whiteSpace || '');
+}
+
 /**
  * Mark the elements of a detached copy whose live original shows line breaks
  *
@@ -33,12 +38,11 @@ export function markLineBreaks(live: Element, copy: Element): void {
     return;
   }
 
-  const view = live.ownerDocument.defaultView;
   originals.forEach((element, index) => {
     if (!hasLineBreakInText(element) || element.closest(OWN_CONVERSION)) {
       return;
     }
-    if (KEEPS_LINE_BREAKS.has(view?.getComputedStyle(element).whiteSpace || '')) {
+    if (keepsLineBreaks(element)) {
       copies[index].setAttribute('data-export-line-breaks', '');
     }
   });

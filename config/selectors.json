@@ -57,7 +57,7 @@
       "hostname": "grok.com",
       "selectors": {
         "messages": {
-          "primary": ".message-bubble, [data-testid='bot-transcript-scroller'] [data-testid='user-message'], [data-testid='bot-transcript-scroller'] [data-bot-message-text='true']"
+          "primary": ".message-bubble, [data-testid='chat-transcript-scroller'] [data-testid='user-message'], [data-testid='chat-transcript-scroller'] [data-testid='assistant-message'], [data-testid='bot-transcript-scroller'] [data-testid='user-message'], [data-testid='bot-transcript-scroller'] [data-bot-message-text='true']"
         },
         "content": {
           "user": ".message-bubble",

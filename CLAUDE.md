@@ -546,6 +546,27 @@ and snapshot cleanup, supporting both native and older explicit-role buttons.
 Otherwise the source list is silently skipped and favicon controls enter the
 answer instead.
 
+Grok's conversation page was rebuilt again (measured 2026-11-30 on
+`grok.com/c/f1f6ca4c-e3d7-4343-98a1-aae0f86c2a7c`): no `.message-bubble`,
+`.thinking-container` or `aria-label="N sources"` button existed, so the export
+found no messages. Messages are `[data-testid="user-message"]` and
+`[data-testid="assistant-message"]` inside
+`[data-testid="chat-transcript-scroller"]`, one `#response-<uuid>` per message
+(the key), each in its own `[data-plane-row]`. A message also holds page UI that
+is removed: its `h2[id^="turn-heading-"]` ("당신"/"Grok"), the thinking fold
+`[data-testid="conversation-trace-slot"]`, and
+`[data-testid="user-message-actions"]`. A prompt is one text-only span with
+`white-space: pre-wrap`; it is exported as typed (`data-export-verbatim`). The
+sources button is `button[data-testid="conversation-response-sources"]`, beside
+the answer in `[data-testid="response-footer-actions"]`, with no `aria-label`:
+its text ("52개의 소스") carries the count. It opens a `role="dialog"` that it
+names with `aria-controls` only while open (another unrelated dialog stays on
+the page), holding `ul[data-testid="tool-call-source-list"] > li` cards, each
+one link with a title and a domain; clicking the button again closes it. On
+that conversation the three dialogs held 52, 50 and 47 cards, matching their
+buttons. Not observed there, so unverified on this page: a prompt with line
+breaks or Markdown, code blocks, Mermaid, file cards, images.
+
 ChatGPT can return identical popup titles for Wiley `/doi/<DOI>` and
 `/doi/full/<DOI>` URLs in the same answer. Match complete ordered popup titles
 as before, but accept URL variants identifying the same Wiley DOI and preserve

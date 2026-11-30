@@ -22,7 +22,7 @@ import type { ArtifactData, Conversation } from './interface';
 import { mergeTurnOrder } from './message-order';
 import { GROK_SOURCES_TRIGGER, readGrokSources } from './grok-sources';
 import { readGrokFile } from './grok-files';
-import { markLineBreaks } from './line-breaks';
+import { keepsLineBreaks, markLineBreaks } from './line-breaks';
 import { inlineImages } from '../converter';
 
 /**
@@ -64,6 +64,29 @@ function restoreTypedHeadings(prompt: HTMLElement): void {
     }
     heading.append(...Array.from(paragraph.childNodes));
     paragraph.replaceWith(heading);
+  });
+}
+
+/**
+ * Page UI inside a message of the 2026-11 page: the turn's "당신"/"Grok"
+ * heading, the thinking fold, and the prompt's edit and copy toolbar
+ */
+const TURN_UI = 'h2[id^="turn-heading-"], [data-testid="conversation-trace-slot"], [data-testid="user-message-actions"]';
+
+/**
+ * Mark a prompt the 2026-11 page shows as typed
+ *
+ * Measured on 2026-11-30: a prompt is one text-only child whose style keeps
+ * line breaks (white-space: pre-wrap); nothing in it is rendered. Its text is
+ * what the page shows, so the converter keeps it as written
+ * (data-export-verbatim) rather than escaping its Markdown characters. A
+ * prompt rendered into elements is left to the usual conversion.
+ */
+function markTypedPrompt(live: HTMLElement, copy: HTMLElement): void {
+  Array.from(live.children).forEach((child, index) => {
+    if (!child.children.length && child.textContent?.trim() && keepsLineBreaks(child)) {
+      copy.children[index]?.setAttribute('data-export-verbatim', '');
+    }
   });
 }
 
@@ -194,9 +217,11 @@ export class GrokParser extends BaseParser {
     const keys: string[] = [];
     for (const node of super.getMessageNodes()) {
       // Normal chats use response UUIDs; bots use entry IDs or plane rows.
+      // The 2026-11 page nests a prompt two levels below its response.
       // Never deduplicate by text: repeated messages are real turns.
       const key = node.closest('[data-bot-entry-id]')?.getAttribute('data-bot-entry-id')
-        || node.parentElement?.id || node.closest('[data-plane-row]')?.getAttribute('data-plane-row');
+        || node.parentElement?.id || node.closest('[id^="response-"]')?.id
+        || node.closest('[data-plane-row]')?.getAttribute('data-plane-row');
       if (!key) continue;
       keys.push(key);
       if (!this.sources.has(key)) {
@@ -217,7 +242,8 @@ export class GrokParser extends BaseParser {
       // whose configured selector is scoped to the live transcript scroller.
       const snapshot = parent.children[Array.from(node.parentElement!.children).indexOf(node)] as HTMLElement;
       markLineBreaks(node, snapshot);
-      snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}`).forEach(ui => ui.remove());
+      if (this.extractRole(node) === 'user') markTypedPrompt(node, snapshot);
+      snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}, ${TURN_UI}`).forEach(ui => ui.remove());
       this.files.set(key, this.replaceFileCards(snapshot));
       await this.capturePageCards(key, node, snapshot);
       if (this.extractRole(node) === 'user') restoreTypedHeadings(snapshot);
