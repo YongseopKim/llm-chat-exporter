@@ -20,3 +20,6 @@ coverage/
 test-results/
 
 .rsc
+
+# Captured real conversation pages (scripts/capture-page.ts): private
+samples/captured

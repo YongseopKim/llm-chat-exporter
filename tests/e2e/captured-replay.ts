@@ -1,0 +1,185 @@
+/**
+ * Replay a captured real page through the built extension
+ *
+ * A sample comes from scripts/capture-page.ts. The page is rebuilt from its
+ * <main>, ancestors and stylesheet text and served at its real URL in a Chrome
+ * that has the extension loaded and no network. The export is requested the
+ * way tests/e2e/export-flow.test.ts does: through the service worker, which
+ * injects dist/content.js and sends EXPORT_CONVERSATION.
+ *
+ * What a replay cannot do, because the site's scripts are not there:
+ * - open Grok's source dialog: a click handler puts the captured dialog in
+ *   and takes it out, following what was measured on the live page
+ *   (aria-expanded flips, aria-controls names the dialog only while open)
+ * - hold React fibers: Claude's captured message objects are attached at the
+ *   depth and under the prop the live page had them
+ * - answer any request: everything except the page itself, and for Claude
+ *   the captured conversation API response, gets a 404. ChatGPT's citation
+ *   badges therefore stay unresolved, with a warning each.
+ */
+
+import puppeteer, { type Browser, type HTTPRequest } from 'puppeteer';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXTENSION = path.resolve(__dirname, '../../');
+
+export interface CapturedSample {
+  platform: 'chatgpt' | 'claude' | 'gemini' | 'grok';
+  url: string;
+  title: string;
+  htmlAttrs: Record<string, string>;
+  bodyAttrs: Record<string, string>;
+  ancestors: Array<{ tag: string; attrs: Record<string, string> }>;
+  mainHtml: string;
+  innerText: string;
+  css: string;
+  viewport: [number, number];
+  extras: Record<string, any>;
+}
+
+export interface ReplayResult {
+  success: boolean;
+  data?: string;
+  error?: string;
+  warnings: string[];
+  /** Clicks the Grok source buttons received, and dialogs left open afterwards */
+  dialogClicks: number;
+  openDialogs: number;
+}
+
+const escapeAttribute = (value: string) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const attributeText = (map: Record<string, string>) =>
+  Object.entries(map || {}).map(([name, value]) => ` ${name}="${escapeAttribute(value)}"`).join('');
+
+export function buildReplayHtml(sample: CapturedSample): string {
+  const open = sample.ancestors.map(node => `<${node.tag}${attributeText(node.attrs)}>`).join('');
+  const close = sample.ancestors.slice().reverse().map(node => `</${node.tag}>`).join('');
+  const title = sample.title.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  return `<!doctype html><html${attributeText(sample.htmlAttrs)}><head><meta charset="utf-8"><title>${title}</title>`
+    + `<style>${sample.css.replace(/<\/style/gi, '<\\/style')}</style></head>`
+    + `<body${attributeText(sample.bodyAttrs)}>${open}${sample.mainHtml}${close}</body></html>`;
+}
+
+/** Serialized into the replayed page; keep it self-contained */
+function standInForSiteScripts(platform: string, extras: Record<string, any>): void {
+  document.querySelectorAll<HTMLElement>('[data-captured-style]').forEach((element) => {
+    element.style.cssText += ';' + element.getAttribute('data-captured-style');
+  });
+  const state = window as unknown as { __dialogClicks: number };
+  state.__dialogClicks = 0;
+  if (platform === 'grok') {
+    document.querySelectorAll<HTMLElement>('button[data-testid="conversation-response-sources"]').forEach((trigger) => {
+      const response = trigger.closest('[id^="response-"]');
+      const captured = (extras.dialogs || []).find((dialog: any) => dialog.response === (response && response.id));
+      trigger.addEventListener('click', () => {
+        state.__dialogClicks++;
+        if (trigger.getAttribute('aria-expanded') === 'true') {
+          const openDialog = document.getElementById(trigger.getAttribute('aria-controls') || '');
+          if (openDialog) openDialog.remove();
+          trigger.setAttribute('aria-expanded', 'false');
+          trigger.removeAttribute('aria-controls');
+          return;
+        }
+        trigger.setAttribute('aria-expanded', 'true');
+        setTimeout(() => {
+          if (!captured || !captured.html) return;
+          const holder = document.createElement('div');
+          holder.innerHTML = captured.html;
+          const dialog = holder.firstElementChild as HTMLElement;
+          document.body.append(dialog);
+          trigger.setAttribute('aria-controls', dialog.id);
+        }, 60);
+      });
+    });
+  }
+  if (platform === 'claude') {
+    const messages = new Map<string, unknown>((extras.pageCitations || []).map((message: any) => [message.uuid, {
+      uuid: message.uuid,
+      sender: 'assistant',
+      content: message.blocks.map((block: any) => ({ type: 'text', text: block.text, citations: block.citations })),
+    }]));
+    Array.from(document.querySelectorAll('[data-is-streaming]')).forEach((element, index) => {
+      const measured = (extras.fiberDepths || [])[index];
+      if (!measured) return;
+      let fiber: Record<string, unknown> = { memoizedProps: { [measured.prop]: messages.get(measured.uuid) }, return: null };
+      for (let depth = 0; depth < measured.depth; depth++) fiber = { memoizedProps: { className: 'x' }, return: fiber };
+      (element as unknown as Record<string, unknown>)['__reactFiber$replay'] = fiber;
+    });
+  }
+}
+
+export async function launchOfflineBrowser(): Promise<Browser> {
+  return puppeteer.launch({
+    headless: false, // an extension does not load in headless mode
+    protocolTimeout: 300000,
+    args: [
+      `--disable-extensions-except=${EXTENSION}`,
+      `--load-extension=${EXTENSION}`,
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      // Nothing the page or the extension requests may reach a real site.
+      '--host-resolver-rules=MAP * ~NOTFOUND',
+    ],
+  });
+}
+
+async function requestExport(browser: Browser, url: string): Promise<{ success: boolean; data?: string; error?: string; warnings?: string[] }> {
+  const isWorker = (target: { type(): string; url(): string }) =>
+    target.type() === 'service_worker' && target.url().startsWith('chrome-extension://');
+  const target = browser.targets().find(isWorker) ?? await browser.waitForTarget(isWorker, { timeout: 15000 });
+  const worker = await target.worker();
+  if (!worker) throw new Error('Extension service worker was not available');
+  return await worker.evaluate(async (expectedUrl: string) => {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs.find(candidate => candidate.url === expectedUrl);
+    if (!tab?.id) throw new Error(`Could not find the active replay tab for ${expectedUrl}`);
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'PING_EXPORTER' });
+    } catch {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['dist/content.js'] });
+    }
+    return await chrome.tabs.sendMessage(tab.id, { type: 'EXPORT_CONVERSATION' });
+  }, url) as { success: boolean; data?: string; error?: string; warnings?: string[] };
+}
+
+export async function replayThroughExtension(browser: Browser, sample: CapturedSample): Promise<ReplayResult> {
+  const page = await browser.newPage();
+  try {
+    await page.bringToFront();
+    await page.setViewport({ width: sample.viewport[0], height: sample.viewport[1] });
+    await page.setRequestInterception(true);
+    page.on('request', (request: HTTPRequest) => {
+      const url = new URL(request.url());
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame() && url.origin + url.pathname === sample.url) {
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: buildReplayHtml(sample) });
+        return;
+      }
+      if (sample.platform === 'claude' && url.origin === 'https://claude.ai') {
+        if (url.pathname === '/api/organizations') {
+          void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uuid: 'captured-org' }]) });
+          return;
+        }
+        if (url.pathname === `/api/organizations/captured-org/chat_conversations/${sample.url.split('/').pop()}`) {
+          void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(sample.extras.api) });
+          return;
+        }
+      }
+      void request.respond({ status: 404, contentType: 'text/plain', body: '' });
+    });
+    await page.goto(sample.url, { waitUntil: 'domcontentloaded' });
+    const extras = sample.platform === 'claude'
+      ? { pageCitations: sample.extras.pageCitations, fiberDepths: sample.extras.fiberDepths }
+      : sample.extras;
+    await page.evaluate(standInForSiteScripts, sample.platform, extras);
+    const response = await requestExport(browser, page.url());
+    const state = await page.evaluate(() => ({
+      dialogClicks: (window as unknown as { __dialogClicks: number }).__dialogClicks,
+      openDialogs: document.querySelectorAll('[role="dialog"]').length,
+    }));
+    return { success: !!response?.success, data: response?.data, error: response?.error, warnings: response?.warnings ?? [], ...state };
+  } finally {
+    await page.close();
+  }
+}

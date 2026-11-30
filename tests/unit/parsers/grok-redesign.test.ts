@@ -2,9 +2,12 @@
  * Grok's redesigned conversation page - reduced from
  * grok.com/c/f1f6ca4c-e3d7-4343-98a1-aae0f86c2a7c as measured on 2026-11-30.
  *
- * That page had no `.message-bubble`, `.thinking-container` or
- * `.response-content-markdown`, and no `aria-label="N sources"` button: the
- * export found no messages. What it had instead:
+ * That page, loaded fresh, had no `.message-bubble` class, `.thinking-container`
+ * or `.response-content-markdown`, and no `aria-label="N sources"` button:
+ * build 0.9.6 replayed on its captured DOM found no messages. (The export the
+ * installed extension made earlier that day from the user's own tab had all
+ * six messages, with the headings and thinking lines inside and no sources;
+ * the DOM behind it was not captured.) What the newly loaded page had instead:
  * - `[data-testid="chat-transcript-scroller"]` holding one
  *   `[data-plane-row="gateway:<uuid>"]` > `#response-<uuid>` per message
  * - `[data-testid="user-message"]`: an h2 "당신", one text-only span with

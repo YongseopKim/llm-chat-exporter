@@ -274,5 +274,24 @@ console.log('User:', userQueries.length, 'Assistant:', modelResponses.length);
 
 ---
 
+## Captured Pages (`samples/captured/`, not committed)
+
+Whole conversation pages captured from the live sites, replayed through the
+built extension by `npm run test:captured`:
+
+1. `npm run capture:build`, then run the text of `dist/capture-page.js` in the
+   conversation page's DevTools console. Use a fresh tab per capture: on
+   2026-11-30 a second script-started download in the same tab never arrived.
+2. Move the downloaded `llm-export-sample-<platform>.json` into
+   `samples/captured/`.
+3. `npm run test:captured`. The first run writes `<platform>.expected.json`;
+   read it against the page before trusting it. `UPDATE_CAPTURED=1` rewrites it.
+
+A sample is a real conversation (and on Gemini includes the sidebar's chat
+titles), so the directory is in `.gitignore`. What is stored and what a replay
+cannot reproduce: `scripts/capture-page.ts`, `tests/e2e/captured-replay.ts`.
+
+---
+
 ## Update History
 - 2025-11-29: Initial DOM analysis using Grep-based pattern extraction

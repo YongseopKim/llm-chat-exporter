@@ -546,10 +546,16 @@ and snapshot cleanup, supporting both native and older explicit-role buttons.
 Otherwise the source list is silently skipped and favicon controls enter the
 answer instead.
 
-Grok's conversation page was rebuilt again (measured 2026-11-30 on
-`grok.com/c/f1f6ca4c-e3d7-4343-98a1-aae0f86c2a7c`): no `.message-bubble`,
-`.thinking-container` or `aria-label="N sources"` button existed, so the export
-found no messages. Messages are `[data-testid="user-message"]` and
+Grok's conversation page changed again (measured 2026-11-30 on
+`grok.com/c/f1f6ca4c-e3d7-4343-98a1-aae0f86c2a7c`). The export the installed
+extension made at 15:03 KST from the user's own tab returned all six messages,
+each with its "당신" or "Grok" heading and "N초동안 생각함" inside, and no sources.
+The same conversation loaded in a new tab from 15:18 on had no `.message-bubble` class (its message articles
+carry a `data-message-bubble` attribute), no `.thinking-container` and no
+`aria-label="N sources"` button, and build 0.9.6 replayed on that captured page
+failed with "No messages found in this conversation". The DOM behind the 15:03
+export was not captured: that its messages still had the class is inferred, not
+observed. On the newly loaded page, messages are `[data-testid="user-message"]` and
 `[data-testid="assistant-message"]` inside
 `[data-testid="chat-transcript-scroller"]`, one `#response-<uuid>` per message
 (the key), each in its own `[data-plane-row]`. A message also holds page UI that
@@ -573,6 +579,35 @@ as before, but accept URL variants identifying the same Wiley DOI and preserve
 all original URLs. Never resolve genuinely different documents by candidate
 order, title similarity, or a DOI-looking path on another host. Keep ambiguity
 warnings for those cases.
+
+### Captured Pages Replayed Through The Built Extension (2026-11-30)
+
+Hand-written fixtures and live spot checks leave the built code untested on
+real markup. `npm run capture:build` writes `dist/capture-page.js`; run its text
+in a conversation page (ChatGPT, Claude, Gemini, Grok) and it downloads
+`llm-export-sample-<platform>.json` (see `scripts/capture-page.ts` for what it
+stores). Samples go in `samples/captured/`, which is not committed: a sample is
+a real conversation, and Gemini's `<main>` includes the sidebar's chat titles.
+`npm run test:captured` serves each sample at its real URL in a Chrome with the
+extension loaded and no network, exports through the service worker, and
+compares with `<platform>.expected.json` beside the sample. It is skipped in
+`npm test` (the ChatGPT replay alone takes over two minutes).
+
+A replay has no site scripts: Grok's dialog is put in and taken out by a click
+handler following the measured behavior, Claude's captured message objects are
+attached where the live page had them, and every other request gets a 404, so
+ChatGPT citation badges stay unresolved (16 warnings on the sample). Scrolling
+through virtualized history and frame captures are not exercised.
+
+Measured on 2026-11-30 with four conversations and the exports the installed
+extension had produced from them at 15:03 KST:
+- Gemini: five of six messages identical; the sixth lacks only the follow-up
+  question line that 0.9.5 removes.
+- Grok: every body identical line for line; the three heading lines and three
+  thinking lines are gone and 52, 50 and 47 source links are added, no warning.
+- Claude: identical once citation markers and definitions are removed; all 51
+  citations the page held follow their cited span and point at their URL.
+- ChatGPT: prose identical once citation constructs are removed from both.
 
 ### Generated Files and Dashboard Capture
 

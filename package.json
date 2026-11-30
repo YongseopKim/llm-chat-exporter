@@ -14,7 +14,9 @@
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
-    "validate:selectors": "node scripts/validate-selectors.js"
+    "validate:selectors": "node scripts/validate-selectors.js",
+    "capture:build": "esbuild scripts/capture-page.ts --bundle --minify --format=iife --target=chrome90 --outfile=dist/capture-page.js",
+    "test:captured": "REPLAY_CAPTURED=1 vitest run tests/e2e/captured-pages.test.ts"
   },
   "repository": {
     "type": "git",
