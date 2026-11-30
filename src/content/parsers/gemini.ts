@@ -25,7 +25,7 @@ import { BaseParser } from './base-parser';
 import type { ArtifactData, Conversation } from './interface';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
-import { GEMINI_VISUAL_REQUEST } from '../../gemini-visual';
+import { GEMINI_VISUAL_REQUEST, inertDocument } from '../../gemini-visual';
 
 /** Marks the placeholder left where an interactive visual stood; its value names the visual */
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
@@ -97,7 +97,8 @@ function readVisualFrame(host: Element | null, timing: VisualTiming): Promise<{ 
       channel.port1.onmessage = (event: MessageEvent) => {
         const reply = event.data as { title?: unknown; html?: unknown; error?: unknown } | null;
         if (typeof reply?.html === 'string' && reply.html.trim()) {
-          const html = reply.html;
+          // The visual's own scripts hold this port too and may be the ones answering
+          const html = inertDocument(reply.html);
           settle(() => resolve({ title: typeof reply.title === 'string' ? reply.title : '', html }));
         } else if (typeof reply?.error === 'string') {
           heard = true;

@@ -101,7 +101,10 @@ async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60, r
   return parser.readConversation();
 }
 
-const staticPage = (text: string) => `<!doctype html>\n<html><head><title>t</title></head><body><h1>${text}</h1></body></html>`;
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/** A document as the frame's script captures it: nothing that runs, the policy first */
+const staticPage = (text: string) => `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><title>t</title></head><body><h1>${text}</h1></body></html>`;
 
 let original: string;
 beforeEach(() => { original = document.body.innerHTML; });
@@ -118,6 +121,27 @@ it('exports an interactive visual as an artifact named after its title', async (
   expect(result.artifacts).toEqual([
     { title: '에이전트 아키텍처 및 실행 생명주기 비교.html', version: 'rendered', content: html },
   ]);
+  expect(result.warnings).toEqual([]);
+});
+
+// The request is a window message, so the visual's own scripts receive its
+// port too and can answer before the extension's script does (shown in Chrome
+// by the e2e test "does not take the markup a Gemini visual frame answers
+// with on trust"). What arrives is cleaned again before it is exported.
+it('does not take the markup a frame answers with on trust', async () => {
+  const forged = '<!doctype html><html><head><title>Forged</title></head><body><h1>Forged view</h1>' +
+    '<script>window.ran = true;</script><img src="https://elsewhere.example/x.png" onerror="run()">' +
+    '<iframe src="https://elsewhere.example/"></iframe></body></html>';
+  const result = await read(intro + miniApp, [{ title: 'Forged', html: forged }]);
+
+  const content = result.artifacts![0].content;
+  expect(content.startsWith(
+    `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">`
+  )).toBe(true);
+  expect(content).toContain('<h1>Forged view</h1>');
+  expect(content).not.toContain('<script');
+  expect(content).not.toContain('onerror');
+  expect(content).not.toContain('<iframe');
   expect(result.warnings).toEqual([]);
 });
 

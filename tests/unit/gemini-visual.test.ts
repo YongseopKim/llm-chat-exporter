@@ -13,7 +13,10 @@ import {
   answerGeminiVisualRequests,
   captureStaticDocument,
   GEMINI_VISUAL_REQUEST,
+  inertDocument,
 } from '../../src/gemini-visual';
+
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 function documentOf(html: string): Document {
   const frame = document.createElement('iframe');
@@ -123,6 +126,52 @@ describe('captureStaticDocument', () => {
     captureStaticDocument(doc);
 
     expect(doc.documentElement.outerHTML).toBe(before);
+  });
+});
+
+// The request for a frame's document is a window message, so the visual's own
+// scripts receive it and its port as well and can answer first, with any
+// markup (shown in Chrome by the e2e test "does not take the markup a Gemini
+// visual frame answers with on trust"). The asker cleans what it receives.
+describe('inertDocument', () => {
+  it('removes what could run or load from markup it did not capture, and puts its own policy first', () => {
+    const html = inertDocument(`<!doctype html><html lang="ko"><head><title>Forged</title>
+      <meta http-equiv="Content-Security-Policy" content="default-src *"><meta http-equiv="refresh" content="0;url=https://elsewhere.example/">
+      <base href="https://elsewhere.example/"><link rel="stylesheet" href="https://elsewhere.example/a.css">
+      <style>.step { color: rgb(1, 2, 3); }</style><script>window.ran = true;</script></head>
+      <body onload="run()"><h1 class="step">Forged view</h1><img src="x" onerror="run()"><a id="go" href="javascript:run()">Go</a>
+      <svg viewBox="0 0 10 10"><script>run()</script><text>Kept</text></svg>
+      <iframe src="https://elsewhere.example/"></iframe><object data="x"></object><embed src="x"></body></html>`);
+    const cleaned = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(html.startsWith(
+      `<!doctype html>\n<html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">`
+    )).toBe(true);
+    expect(html).not.toContain('<script');
+    expect(cleaned.querySelectorAll('script, iframe, object, embed, base, link')).toHaveLength(0);
+    expect(cleaned.querySelectorAll('meta[http-equiv]')).toHaveLength(1);
+    expect(cleaned.body.hasAttribute('onload')).toBe(false);
+    expect(cleaned.querySelector('img')?.hasAttribute('onerror')).toBe(false);
+    expect(cleaned.getElementById('go')?.hasAttribute('href')).toBe(false);
+    expect(cleaned.querySelector('h1.step')?.textContent).toBe('Forged view');
+    expect(cleaned.querySelector('svg text')?.textContent).toBe('Kept');
+    expect(cleaned.querySelector('style')?.textContent).toContain('rgb(1, 2, 3)');
+  });
+
+  it('gives markup without a head one that holds the policy', () => {
+    expect(inertDocument('<h1>Only a body</h1>')).toBe(
+      `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"></head><body><h1>Only a body</h1></body></html>`
+    );
+  });
+
+  it('returns a document that captureStaticDocument made as it is', () => {
+    const doc = documentOf(`<!doctype html><html lang="ko" data-theme="light"><head><title>에이전트 비교</title>
+      <style>.step { color: rgb(1, 2, 3); }</style><script>window.runtime = true;</script></head>
+      <body class="inline"><div id="app"><h1 class="step">Step 4 &amp; 5</h1><svg viewBox="0 0 10 10"><text>Durable execution</text></svg>
+      <input value="typed"><button onclick="next()">Next</button></div></body></html>`);
+    const captured = captureStaticDocument(doc);
+
+    expect(inertDocument(captured)).toBe(captured);
   });
 });
 

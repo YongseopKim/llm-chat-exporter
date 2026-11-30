@@ -701,6 +701,16 @@ script inserted included, `@import` left out); a canvas written as an image;
 form controls holding their current values; and a policy that forbids scripts
 and every network request. Controls stay visible and do nothing.
 
+The parser does not take the answer on trust (0.10.5). The request is a window
+message, so the visual's own scripts receive it and its port as well. Shown in
+Chrome for Testing 131 by an e2e test: a visual that answered on the port
+itself and stopped the event had its markup exported as sent, with a script,
+an `onclick`, an iframe and no policy. The parser now parses the markup it
+receives without displaying it, removes the same things again and puts the
+policy first (`inertDocument` in `src/gemini-visual.ts`); style elements stay.
+A document the frame script captured comes out unchanged. The title was the
+page's to choose before as well (`document.title`).
+
 A frame that loaded before the extension could put its script in holds none,
 and nothing answers in it. Two exports from the user's own Gemini tab on
 2026-11-30 (18:58 and 21:29 KST) kept the marker with "its frame did not

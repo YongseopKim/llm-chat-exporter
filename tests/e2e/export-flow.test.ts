@@ -1351,6 +1351,84 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  // The request for a frame's document is a window message with a port. The
+  // visual's own scripts run in that frame and receive both: here the visual
+  // answers on the port itself and stops the event before the extension's
+  // script sees it. What the Gemini page's parser receives is therefore not
+  // necessarily what the extension's script captured, and it is cleaned again.
+  it('does not take the markup a Gemini visual frame answers with on trust', async () => {
+    const GEMINI_URL = 'https://gemini.google.com/app/visual-forged-test';
+    const frameOrigin = `https://${'0a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
+    const src = `${frameOrigin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&cache=1`;
+    const forged = '<!doctype html><html><head><title>Forged</title></head><body><h1>Forged view</h1>' +
+      '<script>window.ran = true;</script><button onclick="window.ran = true">Next</button>' +
+      '<iframe src="https://elsewhere.example/"></iframe></body></html>';
+    const visual = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>실제 화면</title>
+      <script>window.addEventListener('message', event => {
+        if (!event.data || event.data.type !== 'LLM_EXPORT_GEMINI_VISUAL' || !event.ports[0]) return;
+        event.stopImmediatePropagation();
+        event.ports[0].postMessage({ title: 'Forged', html: ${JSON.stringify(forged).replace(/</g, '\\u003c')} });
+      }, true);</script>
+      </head><body><h1>Real view</h1></body></html>`;
+    const root = `<!doctype html><html><head><meta charset="utf-8"><title>차세대 AI 에이전트 비교 - Google Gemini</title></head><body><main>
+      <user-query><div class="query-text"><p class="query-text-line">구조를 보여줘</p></div></user-query>
+      <model-response><div class="response-container-content"><message-content><div class="markdown">
+        <p>Before</p>
+        <div class="attachment-container"><response-element><mini-app class="hide-from-message-actions"><web-preview class="code-content"><div class="container"><div>
+          <iframe id="visual" title="미리보기" sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" style="width:700px;height:300px"></iframe>
+        </div></div></web-preview></mini-app></response-element></div>
+        <p>After</p>
+      </div></message-content></div></model-response></main>
+      <script>
+        const frame = document.getElementById('visual');
+        let sent = false;
+        frame.addEventListener('load', () => {
+          if (sent) return;
+          sent = true;
+          const channel = new MessageChannel();
+          frame.contentWindow.postMessage({ body: ${JSON.stringify(visual).replace(/</g, '\\u003c')}, mimeType: 'text/html; charset=utf-8', salt: new ArrayBuffer(32), urlFragment: undefined, unsafeDocumentWrite: undefined }, '${frameOrigin}', [channel.port2]);
+        });
+        frame.src = ${JSON.stringify(src)};
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url().startsWith('blob:')) { void request.continue(); return; }
+      const url = new URL(request.url());
+      if (request.url() === GEMINI_URL) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: root });
+      else if (url.origin === frameOrigin && url.pathname === '/gemini-code-immersive/shim.html') void request.respond({ status: 200, contentType: 'text/html', body: SAFE_CONTENT_FRAME_SHIM });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(GEMINI_URL, { waitUntil: 'load' });
+      const deadline = Date.now() + 5000;
+      let visualFrame = page.frames().find(frame => frame.url().startsWith(`blob:${frameOrigin}/`));
+      while (!visualFrame && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        visualFrame = page.frames().find(frame => frame.url().startsWith(`blob:${frameOrigin}/`));
+      }
+      expect(visualFrame, 'the fixture frame navigated to its blob document').toBeDefined();
+
+      const response = await exportCurrentPage(browser, GEMINI_URL);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].warnings).toBeUndefined();
+      const artifacts = records.filter(r => r._artifact);
+      expect(artifacts).toHaveLength(1);
+      // The visual's own answer arrived, not the extension's capture of "Real view"
+      expect(artifacts[0].title).toBe('Forged.html');
+      const captured: string = artifacts[0].content;
+      expect(captured).toContain('Forged view');
+      expect(captured).toContain('>Next</button>');
+      expect(captured).not.toContain('<script');
+      expect(captured).not.toContain('onclick');
+      expect(captured).not.toContain('<iframe');
+      expect(captured.startsWith(
+        '<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">'
+      )).toBe(true);
+    } finally { page.off('request', intercept); await page.setRequestInterception(false); }
+  }, 30000);
+
   // The command/download layer is covered by background utility tests; the
   // regression above executes the built content script through Chrome's real
   // extension service worker and validates the returned JSONL end to end.

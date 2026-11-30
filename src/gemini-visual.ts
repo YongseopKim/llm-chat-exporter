@@ -18,6 +18,8 @@
  * bookkeeping. Of the window message listeners in the measured visual's
  * document, the six that were read each check one `event.data.type`
  * (APPLY_THEME, MAKE_SCREENSHOT, ...), which this request's type is not.
+ * The visual's own scripts receive the request and its port all the same, so
+ * the asker does not take an answer on trust (see `inertDocument`).
  */
 
 export const GEMINI_ORIGIN = 'https://gemini.google.com';
@@ -28,6 +30,37 @@ export const GEMINI_VISUAL_REQUEST = 'LLM_EXPORT_GEMINI_VISUAL';
 export type GeminiVisualReply = { title: string; html: string } | { error: string };
 
 const SCRIPT_URL = /^\s*(?:javascript|vbscript):/i;
+
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/**
+ * Take out of a document tree that is not displayed what could run or load,
+ * and put the policy first in its head. Returns the head.
+ *
+ * Style elements stay: under the policy a rule can load nothing.
+ */
+function makeInert(root: Element, doc: Document): Element {
+  root.querySelectorAll('script, link, base, iframe, frame, object, embed, meta[charset], meta[http-equiv]')
+    .forEach(node => node.remove());
+  for (const element of [root, ...Array.from(root.querySelectorAll('*'))]) {
+    for (const attribute of Array.from(element.attributes)) {
+      if (/^on/i.test(attribute.name) || SCRIPT_URL.test(attribute.value)) element.removeAttribute(attribute.name);
+    }
+  }
+
+  let head = root.querySelector('head');
+  if (!head) {
+    head = doc.createElement('head');
+    root.prepend(head);
+  }
+  const charset = doc.createElement('meta');
+  charset.setAttribute('charset', 'utf-8');
+  const policy = doc.createElement('meta');
+  policy.setAttribute('http-equiv', 'Content-Security-Policy');
+  policy.setAttribute('content', POLICY);
+  head.prepend(charset, policy);
+  return head;
+}
 
 /**
  * The document as it is displayed now, as one static HTML file
@@ -89,25 +122,9 @@ export function captureStaticDocument(doc: Document): string {
     }
   });
 
-  root.querySelectorAll('script, style, link, base, iframe, frame, object, embed, meta[charset], meta[http-equiv]')
-    .forEach(node => node.remove());
-  for (const element of [root, ...Array.from(root.querySelectorAll('*'))]) {
-    for (const attribute of Array.from(element.attributes)) {
-      if (/^on/i.test(attribute.name) || SCRIPT_URL.test(attribute.value)) element.removeAttribute(attribute.name);
-    }
-  }
-
-  let head = root.querySelector('head');
-  if (!head) {
-    head = doc.createElement('head');
-    root.prepend(head);
-  }
-  const charset = doc.createElement('meta');
-  charset.setAttribute('charset', 'utf-8');
-  const policy = doc.createElement('meta');
-  policy.setAttribute('http-equiv', 'Content-Security-Policy');
-  policy.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
-  head.prepend(charset, policy);
+  // The rules were read from the style sheets above and are written back as one element
+  root.querySelectorAll('style').forEach(node => node.remove());
+  const head = makeInert(root, doc);
   if (css.length) {
     const style = doc.createElement('style');
     style.textContent = css.join('\n');
@@ -115,6 +132,25 @@ export function captureStaticDocument(doc: Document): string {
   }
 
   return '<!doctype html>\n' + root.outerHTML;
+}
+
+/**
+ * The same kind of file from markup that arrived as a string and cannot be
+ * trusted to be one
+ *
+ * The Gemini page's parser receives a frame's document on a MessagePort. Its
+ * request is a window message, so the visual's own scripts receive the request
+ * and the port too. In Chrome (e2e test "does not take the markup a Gemini
+ * visual frame answers with on trust") a visual that answered on the port and
+ * stopped the event had its markup exported as sent: a script, an event
+ * handler, a frame and no policy. The asker therefore parses what it receives
+ * without displaying it and removes the same things again. A document
+ * `captureStaticDocument` made comes out as it went in.
+ */
+export function inertDocument(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  makeInert(doc.documentElement, doc);
+  return '<!doctype html>\n' + doc.documentElement.outerHTML;
 }
 
 /** Whether the captured markup shows anything: text, or a drawing */
