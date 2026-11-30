@@ -378,7 +378,8 @@ function lacksCitations(message: ApiMessage): boolean {
  * Fill the citations the conversation API omitted from the message objects
  * the page renders (see claude-page-citations.ts). A block takes the page's
  * citations only when its text is identical, so their spans index this text.
- * Messages the page has not mounted keep their missing sources.
+ * The page's list holds every row's messages, so an answer whose row is not
+ * mounted is filled too; one the page does not hold keeps its missing sources.
  */
 async function fillPageCitations(branch: ApiMessage[]): Promise<void> {
   if (!branch.some(lacksCitations)) return;

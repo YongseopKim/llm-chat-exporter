@@ -6,6 +6,14 @@
  * the `first` prop 20 fibers up. Those objects held 17, 0+6+22 and 0+6
  * citations whose text blocks were identical to the REST API's, which
  * returned citations [] for all of them.
+ *
+ * The same day an export made from the user's tab lost the first answer's 17
+ * and kept the other two answers'. Reloading that conversation, rows 4 to 6
+ * of 6 were mounted 893 ms after navigation (reading then gave those two
+ * answers only) and all six at 2,127 ms, while the list component 10 fibers
+ * above a row already held every row in its
+ * `messageChainData` prop: `{ chain: { messages: [message] }, lastMessage }`
+ * per row, with 17, 28 and 6 citations in the three answers.
  */
 
 import { afterEach, expect, it, vi } from 'vitest';
@@ -36,6 +44,30 @@ function mount(first: unknown, depth = 20): HTMLElement {
   document.body.append(element);
   return element;
 }
+
+/** A mounted row whose fiber chain reaches the list's props `depth` levels up */
+function mountRow(position: number, listProps: Record<string, unknown>, depth = 10): HTMLElement {
+  const row = document.createElement('div');
+  row.setAttribute('role', 'article');
+  row.setAttribute('aria-setsize', '6');
+  row.setAttribute('aria-posinset', String(position));
+  let fiber: Record<string, unknown> = { memoizedProps: listProps, return: null };
+  for (let level = 0; level < depth; level++) fiber = { memoizedProps: { className: `row-level-${level}` }, return: fiber };
+  (row as unknown as Record<string, unknown>)['__reactFiber$test'] = fiber;
+  document.body.append(row);
+  return row;
+}
+
+/** One row of the list's data, as measured: its messages and the last of them */
+function listRow(...messages: Array<ReturnType<typeof message> | { uuid: string; sender: string; content: unknown[] }>) {
+  return {
+    chain: { displayUuid: messages[0].uuid, messageUuids: messages.map(entry => entry.uuid), mergedContent: messages.flatMap(entry => entry.content), isChain: messages.length > 1, messages },
+    lastMessage: messages[messages.length - 1],
+    isLastMsg: false,
+  };
+}
+
+const prompt = (uuid: string) => ({ uuid, sender: 'human', content: [{ type: 'text', text: `Prompt ${uuid}`, citations: [] }] });
 
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
@@ -75,6 +107,42 @@ it('drops citations without usable span indices', () => {
   mount(message('a1', [{ type: 'text', text: 'Text', citations: [{ ...citation, start_index: undefined }, { ...citation, end_index: '5' }] }]));
 
   expect(readClaudePageCitations()[0].blocks[0].citations).toEqual([]);
+});
+
+it('reads the answers of rows the page has not mounted from the list above the rows', () => {
+  const answers = ['a2', 'a4', 'a6'].map(uuid => message(uuid, [{ type: 'text', text: `Answer ${uuid}`, citations: [citation] }]));
+  const listProps = {
+    conversationUuid: 'c1',
+    renderMessage: () => null,
+    messageChainData: [listRow(prompt('h1')), listRow(answers[0]), listRow(prompt('h3')), listRow(answers[1]), listRow(prompt('h5')), listRow(answers[2])],
+  };
+  // Rows 4 to 6 are mounted; the first answer's row is not
+  mountRow(4, listProps).append(mount(answers[1]));
+  mountRow(5, listProps);
+  mountRow(6, listProps).append(mount(answers[2]));
+
+  const read = readClaudePageCitations();
+
+  expect(read.map(entry => entry.uuid).sort()).toEqual(['a2', 'a4', 'a6']);
+  expect(read.find(entry => entry.uuid === 'a2')?.blocks).toEqual([{ text: 'Answer a2', citations: [{
+    start_index: 0, end_index: 5, url: citation.url, title: '#### Grok Bot',
+    sources: [{ url: citation.url, title: '#### Grok Bot' }],
+  }] }]);
+});
+
+it('reads every message of a row that holds several', () => {
+  const parts = ['a2', 'a3'].map(uuid => message(uuid, [{ type: 'text', text: `Part ${uuid}`, citations: [citation] }]));
+  mountRow(1, { messageChainData: [listRow(prompt('h1')), listRow(parts[0], parts[1])] });
+
+  expect(readClaudePageCitations().map(entry => entry.uuid).sort()).toEqual(['a2', 'a3']);
+});
+
+it('keeps what it has read when part of the list cannot be read', () => {
+  const answer = message('a2', [{ type: 'text', text: 'Answer', citations: [citation] }]);
+  const broken = Object.defineProperty({}, 'chain', { enumerable: true, get() { throw new Error('revoked'); } });
+  mountRow(1, { messageChainData: [broken, listRow(answer)], children: [{ $$typeof: Symbol.for('react.element'), props: { message: answer } }] });
+
+  expect(readClaudePageCitations().map(entry => entry.uuid)).toEqual(['a2']);
 });
 
 it('runs the reader in the page\'s main world of the top frame', async () => {
