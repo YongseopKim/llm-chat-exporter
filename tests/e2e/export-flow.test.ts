@@ -8,8 +8,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Browser, HTTPRequest, Page } from 'puppeteer';
 import { setupBrowser, createPage, closeBrowser, waitForFrames, SAFE_CONTENT_FRAME_SHIM } from './setup';
 import { executeVersionedContentScript } from '../../src/content-script-loader';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import capturedCodeBlocks from '../fixtures/chatgpt-current-code-blocks.json';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1356,13 +1358,20 @@ describe('E2E: Export Flow', () => {
   // answers on the port itself and stops the event before the extension's
   // script sees it. What the Gemini page's parser receives is therefore not
   // necessarily what the extension's script captured, and it is cleaned again.
+  // Measured in Chrome 131 on the 0.10.5 cleaner, which cleaned once: the file
+  // it made of the noscript markup below, and of the math markup, each went to
+  // the other site when opened, and the form's button sent its field there.
   it('does not take the markup a Gemini visual frame answers with on trust', async () => {
     const GEMINI_URL = 'https://gemini.google.com/app/visual-forged-test';
     const frameOrigin = `https://${'0a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
     const src = `${frameOrigin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&cache=1`;
     const forged = '<!doctype html><html><head><title>Forged</title></head><body><h1>Forged view</h1>' +
       '<script>window.ran = true;</script><button onclick="window.ran = true">Next</button>' +
-      '<iframe src="https://elsewhere.example/"></iframe></body></html>';
+      '<iframe src="https://elsewhere.example/"></iframe>' +
+      '<noscript><!-- </noscript><meta http-equiv=refresh content="0;url=https://elsewhere.example/a"> --></noscript>' +
+      '<math><mtext><table><mglyph><style><meta http-equiv=refresh content="0;url=https://elsewhere.example/b"></style></mglyph></table></mtext></math>' +
+      '<form action="https://elsewhere.example/c"><input name="q" value="typed"><button id="send">Send</button></form>' +
+      '</body></html>';
     const visual = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>실제 화면</title>
       <script>window.addEventListener('message', event => {
         if (!event.data || event.data.type !== 'LLM_EXPORT_GEMINI_VISUAL' || !event.ports[0]) return;
@@ -1423,8 +1432,38 @@ describe('E2E: Export Flow', () => {
       expect(captured).not.toContain('<script');
       expect(captured).not.toContain('onclick');
       expect(captured).not.toContain('<iframe');
+
+      // Opened as a file, as its reader would open it: it asks for nothing, with or without a click
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-export-visual-'));
+      const opened = await browser.newPage();
+      try {
+        const file = path.join(directory, 'forged.html');
+        fs.writeFileSync(file, captured);
+        const outside: string[] = [];
+        await opened.setRequestInterception(true);
+        opened.on('request', (request) => {
+          if (request.url().startsWith('file:')) { void request.continue(); return; }
+          // data: requests here are the images of Chrome's own error page after a refused navigation
+          if (!request.url().startsWith('data:')) outside.push(request.url());
+          void request.abort();
+        });
+        await opened.goto(pathToFileURL(file).href, { waitUntil: 'load' });
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        expect(outside, 'requests without a click').toEqual([]);
+        await opened.click('#send');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(outside, 'requests after pressing the form button').toEqual([]);
+        expect(await opened.evaluate(() => [
+          (window as unknown as { ran?: boolean }).ran ?? null,
+          document.querySelector('h1')?.textContent,
+        ])).toEqual([null, 'Forged view']);
+      } finally {
+        await opened.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+
       expect(captured.startsWith(
-        '<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">'
+        '<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; form-action \'none\'; base-uri \'none\'">'
       )).toBe(true);
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);

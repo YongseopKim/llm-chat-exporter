@@ -16,7 +16,7 @@ import {
   inertDocument,
 } from '../../src/gemini-visual';
 
-const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
 
 function documentOf(html: string): Document {
   const frame = document.createElement('iframe');
@@ -60,7 +60,7 @@ describe('captureStaticDocument', () => {
 
     expect(captured.querySelector('meta[charset]')?.getAttribute('charset')).toBe('utf-8');
     expect(captured.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'))
-      .toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+      .toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'");
   });
 
   it('removes event handlers, script URLs and embedded documents but keeps the controls it shows', () => {
@@ -162,6 +162,57 @@ describe('inertDocument', () => {
     expect(inertDocument('<h1>Only a body</h1>')).toBe(
       `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"></head><body><h1>Only a body</h1></body></html>`
     );
+  });
+
+  // Measured in Chrome 131 on the 0.10.5 cleaner: its output for this markup,
+  // opened as a file, went to the other site without a click. The cleaner
+  // parses with scripting off and sees a comment inside noscript; a browser
+  // with scripting on ends noscript at the first "</noscript>" and reads the
+  // rest as markup. Neither element is shown by a page whose scripts ran.
+  it('removes noscript and template, which the cleaner and a browser read differently', () => {
+    const html = inertDocument('<!doctype html><html><head><title>t</title></head><body><h1>View</h1>' +
+      '<noscript><!-- </noscript><meta http-equiv=refresh content="0;url=https://elsewhere.example/"> --></noscript>' +
+      '<div><template shadowrootmode="open"><script>run()</script><p>shadow</p></template></div></body></html>');
+
+    expect(html).toContain('<h1>View</h1>');
+    expect(html).not.toContain('noscript');
+    expect(html).not.toContain('template');
+    expect(html).not.toContain('refresh');
+    expect(html).not.toContain('<script');
+  });
+
+  // Also measured there: a table moves the mglyph out in front of itself as an
+  // HTML element, whose style holds text. Written out and read again, the
+  // mglyph stands directly in mtext, is MathML, and its style holds markup.
+  it('cleans again what only becomes markup when its own output is read back', () => {
+    const html = inertDocument('<!doctype html><html><head><title>t</title></head><body><h1>View</h1>' +
+      '<math><mtext><table><mglyph><style><meta http-equiv=refresh content="0;url=https://elsewhere.example/">' +
+      '<img src=x onerror=run()></style></mglyph></table></mtext></math></body></html>');
+    const readBack = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(html).toContain('<h1>View</h1>');
+    expect(readBack.querySelectorAll('meta[http-equiv]')).toHaveLength(1);
+    expect(readBack.querySelectorAll('[onerror]')).toHaveLength(0);
+  });
+
+  it('refuses markup that still changes after it was cleaned three times', () => {
+    // Each reading back turns one more of these into markup: the handler, and behind it a table that hides the next
+    const markup = '<math><mtext><table><mglyph><style><img src=x onerror=run()>'.repeat(4) +
+      '</style></mglyph></table></mtext></math>'.repeat(4);
+
+    expect(() => inertDocument(`<!doctype html><html><head></head><body>${markup}</body></html>`))
+      .toThrow('its markup could not be made safe to save');
+  });
+
+  // A browser drops tabs and line breaks from a URL and leading control characters
+  it('reads a script URL the way a browser does', () => {
+    const cleaned = new DOMParser().parseFromString(inertDocument(
+      '<a id="tab" href="java&#9;script:run()">a</a><a id="lead" href=" &#1;javascript:run()">b</a><a id="plain" href="https://example.com/javascript:">c</a>'
+    ), 'text/html');
+
+    expect(cleaned.getElementById('tab')?.hasAttribute('href')).toBe(false);
+    expect(cleaned.getElementById('lead')?.hasAttribute('href')).toBe(false);
+    expect(cleaned.getElementById('plain')?.getAttribute('href')).toBe('https://example.com/javascript:');
   });
 
   it('returns a document that captureStaticDocument made as it is', () => {

@@ -98,8 +98,12 @@ function readVisualFrame(host: Element | null, timing: VisualTiming): Promise<{ 
         const reply = event.data as { title?: unknown; html?: unknown; error?: unknown } | null;
         if (typeof reply?.html === 'string' && reply.html.trim()) {
           // The visual's own scripts hold this port too and may be the ones answering
-          const html = inertDocument(reply.html);
-          settle(() => resolve({ title: typeof reply.title === 'string' ? reply.title : '', html }));
+          try {
+            const html = inertDocument(reply.html);
+            settle(() => resolve({ title: typeof reply.title === 'string' ? reply.title : '', html }));
+          } catch (error) {
+            settle(() => reject(error as Error));
+          }
         } else if (typeof reply?.error === 'string') {
           heard = true;
           reason = reply.error;

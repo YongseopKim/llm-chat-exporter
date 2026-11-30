@@ -101,7 +101,7 @@ async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60, r
   return parser.readConversation();
 }
 
-const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
 
 /** A document as the frame's script captures it: nothing that runs, the policy first */
 const staticPage = (text: string) => `<!doctype html>\n<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><title>t</title></head><body><h1>${text}</h1></body></html>`;
@@ -143,6 +143,19 @@ it('does not take the markup a frame answers with on trust', async () => {
   expect(content).not.toContain('onerror');
   expect(content).not.toContain('<iframe');
   expect(result.warnings).toEqual([]);
+});
+
+it('keeps the marker and says why when the markup a frame answers with cannot be made safe', async () => {
+  // Each reading back turns one more of these into markup: the handler, and behind it a table that hides the next
+  const markup = '<math><mtext><table><mglyph><style><img src=x onerror=run()>'.repeat(4) +
+    '</style></mglyph></table></mtext></math>'.repeat(4);
+  const result = await read(intro + miniApp, [{ title: 'Layers', html: `<!doctype html><html><head></head><body>${markup}</body></html>` }]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toContain('[Visualization unavailable: Untitled]');
+  expect(result.artifacts ?? []).toEqual([]);
+  expect(result.warnings).toEqual([
+    'Gemini: a visualization in message 2 could not be exported: its markup could not be made safe to save.',
+  ]);
 });
 
 it("asks only the visual's own frame, addressed to its content origin", async () => {

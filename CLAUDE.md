@@ -711,6 +711,26 @@ policy first (`inertDocument` in `src/gemini-visual.ts`); style elements stay.
 A document the frame script captured comes out unchanged. The title was the
 page's to choose before as well (`document.title`).
 
+Cleaning once was not enough (0.10.6): the string written from a cleaned tree
+need not read back as that tree. Measured in Chrome 131 on 0.10.5: two files it
+made went to another site when opened, without a click. In one a `meta`
+refresh was a comment inside `noscript` to the cleaner (scripting off) and
+markup to the browser (scripting on); in the other it was text in a `style`
+inside `<math><mtext><table><mglyph>`, and markup once the output was read
+again. A form's button also sent its field to another site, since
+`default-src` does not cover navigation. No script ran in the files that
+stayed open; in the two that left, the page was gone before that could be
+read. Now
+`noscript` and `template` are taken out (a page whose scripts ran shows
+neither), the output is read back and cleaned again until reading it back
+turns up nothing (three rounds, then the visual is refused with "its markup
+could not be made safe to save"), script URLs are tested as a browser reads
+them (tabs and line breaks dropped), and the policy adds `form-action 'none';
+base-uri 'none'`. The e2e test opens the exported file and checks that it asks
+for nothing, with and without a click. Chrome 131 writes `<` and `>` in
+attribute values as entities, so markup hidden in an attribute did not come
+back. Links (`a href`) still work on a click, as links in a message do.
+
 A frame that loaded before the extension could put its script in holds none,
 and nothing answers in it. Two exports from the user's own Gemini tab on
 2026-11-30 (18:58 and 21:29 KST) kept the marker with "its frame did not

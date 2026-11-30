@@ -29,24 +29,55 @@ export const GEMINI_VISUAL_REQUEST = 'LLM_EXPORT_GEMINI_VISUAL';
 /** What the frame answers: the displayed document, or why there is none yet */
 export type GeminiVisualReply = { title: string; html: string } | { error: string };
 
-const SCRIPT_URL = /^\s*(?:javascript|vbscript):/i;
-
-const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+/**
+ * No script, no request, and no form that sends its fields anywhere: a
+ * navigation is not a fetch, so `default-src` alone lets a form's button go to
+ * another site (measured in Chrome 131).
+ */
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
 
 /**
- * Take out of a document tree that is not displayed what could run or load,
- * and put the policy first in its head. Returns the head.
+ * What could run or load, and two elements that a page whose scripts ran never
+ * shows but that a browser reads differently than a parser without scripting:
+ * the content of `noscript` is markup to one and text to the other, and a
+ * `template` can become a shadow root when a browser reads the file.
+ */
+const ACTIVE = 'script, noscript, template, link, base, iframe, frame, object, embed, meta[charset], meta[http-equiv]';
+
+/** How often markup is cleaned and read back before it is refused */
+const ROUNDS = 3;
+
+/** A browser drops tabs and line breaks from a URL, and control characters and spaces before it */
+function isScriptUrl(value: string): boolean {
+  return /^(?:javascript|vbscript):/i.test(value.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+/, ''));
+}
+
+/** Take out of a tree that is not displayed what could run or load. Returns how many things were taken out. */
+function strip(root: Element): number {
+  let taken = 0;
+  root.querySelectorAll(ACTIVE).forEach((node) => {
+    node.remove();
+    taken += 1;
+  });
+  for (const element of [root, ...Array.from(root.querySelectorAll('*'))]) {
+    for (const attribute of Array.from(element.attributes)) {
+      if (/^on/i.test(attribute.name) || isScriptUrl(attribute.value)) {
+        element.removeAttribute(attribute.name);
+        taken += 1;
+      }
+    }
+  }
+  return taken;
+}
+
+/**
+ * Clean a document tree that is not displayed and put the policy first in its
+ * head. Returns the head.
  *
  * Style elements stay: under the policy a rule can load nothing.
  */
 function makeInert(root: Element, doc: Document): Element {
-  root.querySelectorAll('script, link, base, iframe, frame, object, embed, meta[charset], meta[http-equiv]')
-    .forEach(node => node.remove());
-  for (const element of [root, ...Array.from(root.querySelectorAll('*'))]) {
-    for (const attribute of Array.from(element.attributes)) {
-      if (/^on/i.test(attribute.name) || SCRIPT_URL.test(attribute.value)) element.removeAttribute(attribute.name);
-    }
-  }
+  strip(root);
 
   let head = root.querySelector('head');
   if (!head) {
@@ -146,11 +177,47 @@ export function captureStaticDocument(doc: Document): string {
  * handler, a frame and no policy. The asker therefore parses what it receives
  * without displaying it and removes the same things again. A document
  * `captureStaticDocument` made comes out as it went in.
+ *
+ * Cleaning once is not enough, because the string written from a cleaned tree
+ * need not read back as that tree. Measured in Chrome 131 on 0.10.5, which
+ * cleaned once: two files it made went to another site when opened, without a
+ * click. In one a `meta` refresh was a comment inside `noscript` to the
+ * cleaner and markup to the browser; in the other it was text in a `style`
+ * that a table had moved, and markup once written out and read again. So the
+ * output is read back, and cleaned again for as long as reading it back turns
+ * up something to take out; markup that has not come to rest after three
+ * rounds is refused. Reading back happens without scripting, as the cleaning
+ * does. By the HTML standard the parser's only step that depends on scripting
+ * is `noscript`, which is taken out, so a browser is taken to build the tree
+ * that was checked (an inference; what was measured is that the files of the
+ * e2e test ask for nothing when opened).
+ *
+ * Throws when the markup is refused.
  */
 export function inertDocument(html: string): string {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  makeInert(doc.documentElement, doc);
-  return '<!doctype html>\n' + doc.documentElement.outerHTML;
+  let markup = html;
+  for (let round = 0; round < ROUNDS; round++) {
+    const doc = new DOMParser().parseFromString(markup, 'text/html');
+    makeInert(doc.documentElement, doc);
+    markup = '<!doctype html>\n' + doc.documentElement.outerHTML;
+    if (isInert(markup)) return markup;
+  }
+  throw new Error('its markup could not be made safe to save');
+}
+
+/**
+ * Whether the tree read from `html` begins with the charset and the policy and
+ * holds nothing else that `strip` would take out
+ */
+function isInert(html: string): boolean {
+  const root = new DOMParser().parseFromString(html, 'text/html').documentElement;
+  const head = root.firstElementChild;
+  const [charset, policy] = Array.from(head?.children ?? []);
+  if (head?.localName !== 'head' || !charset?.matches('meta[charset="utf-8"]')) return false;
+  if (!policy?.matches('meta[http-equiv="Content-Security-Policy"]') || policy.getAttribute('content') !== POLICY) return false;
+  charset.remove();
+  policy.remove();
+  return strip(root) === 0;
 }
 
 /** Whether the captured markup shows anything: text, or a drawing */
