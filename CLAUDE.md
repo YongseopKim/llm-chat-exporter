@@ -777,6 +777,22 @@ shadow roots, which a clone does not carry), and web fonts are not kept
 `document.open()` would remove the frame script's listener, and the capture
 would load the frame again and then time out with the warning above.
 
+**HTML reports in an answer** (measured 2026-12-01 on
+`gemini.google.com/app/7afdaa2b0cf83cf3`, a research answer that ends with
+"10년차 이상 한국 개발자 이직 사례 보고서 표시"). The report is not a `mini-app`
+but `response-element > immersive-entry-chip > inline-preview`: a title bar
+(the title in `.title`, a "변경사항이 저장됨" state, previous/next version
+buttons, a "내보내기" menu) over `web-preview > iframe` with the same
+`*.scf.usercontent.goog/gemini-code-immersive/shim.html` address. Until 0.10.7
+the export kept only the title line, with no marker and only the
+characters-on-the-page warning. Asked with the request above on the live page,
+its frame answered at once with the report's title and 39,395 characters. It is
+exported like a visual, and a report that cannot be read keeps
+`[Visualization unavailable: <the title the page shows>]`. A research report's
+`immersive-entry-chip` holds a card and no frame, and is still read from its
+panel (see "Deep Research and Surf"). Not measured for this chip: loading a
+silent frame again.
+
 ### Generated Files and Dashboard Capture
 
 Generated file records can carry `encoding: "base64"`, `mime_type` and

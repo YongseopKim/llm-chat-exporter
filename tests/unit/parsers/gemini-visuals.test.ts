@@ -30,6 +30,18 @@ const miniApp = `<div class="attachment-container unknown md-has-block-component
 
 const elicitations = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><elicitations class="lm-enabled"><div hide-from-message-actions="" class="elicitations-container hide-from-message-actions"><div aria-level="2" role="heading" class="elicitations-message gds-headline-s">아키텍처의 특정 영역을 더 깊이 파고들어 볼까요?</div><button class="elicitation-item lm-enabled"><div class="elicitation-label gds-body-m">영구 실행(Durable Execution)과 클라우드 VM 비용 최적화 구조</div><div class="elicitation-button-icon"><gem-icon><mat-icon role="img"></mat-icon></gem-icon></div></button></div></elicitations></response-element></div>`;
 
+/**
+ * An HTML report Gemini made in conversation 7afdaa2b0cf83cf3 (2026-12-01):
+ * not a `mini-app` but an `immersive-entry-chip` whose inline preview holds
+ * the same kind of content frame, under the report's title and an export
+ * menu. Trimmed from the captured page: Angular attributes, ripples and the
+ * version buttons' icons are left out.
+ */
+const REPORT_TITLE = "10년차 이상 한국 개발자의 이직: 축소가 아니라 '양극화와 재정의'다";
+/** The file it is saved as: a colon is not allowed in a file name */
+const REPORT_FILE = "10년차 이상 한국 개발자의 이직_ 축소가 아니라 '양극화와 재정의'다.html";
+const reportChip = `<div class="attachment-container unknown md-has-block-component"><response-element class="no-md"><immersive-entry-chip class="ng-star-inserted"><inline-preview class="ng-star-inserted"><div class="inline-preview-container"><div class="title-container"><div class="title-wrapper"><div class="title gds-body-l">${REPORT_TITLE}</div><gem-icon-button arialabel="변경사항이 저장됨"><button aria-label="변경사항이 저장됨"><gem-icon><mat-icon role="img" aria-hidden="true" fonticon="cloud_done"></mat-icon></gem-icon></button></gem-icon-button><gem-icon-button arialabel="이전 버전"><button aria-label="이전 버전" disabled="true"></button></gem-icon-button></div><gem-button arialabel="내보내기" data-test-id="export-web-button"><button aria-label="내보내기"><span class="mdc-button__label"><span class="export-button-content"><span>내보내기</span></span></span></button></gem-button></div><gem-popover></gem-popover><web-preview class="code-content"><div class="container"><div><iframe allow="xr-spatial-tracking; web-share" title="${REPORT_TITLE.replace(/'/g, '&#39;')}" sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" src="${FRAME_ORIGIN}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com&amp;cache=1"></iframe></div></div></web-preview></div></inline-preview></immersive-entry-chip></response-element></div>`;
+
 function conversation(answerHtml: string): string {
   return `<user-query><div class="query-text"><h5 class="cdk-visually-hidden">말씀하신 내용 구조를 보여줘</h5><p class="query-text-line">구조를 보여줘</p></div></user-query>
     <model-response><div class="response-container-content"><message-content><div class="markdown">${answerHtml}</div></message-content></div></model-response>`;
@@ -74,7 +86,7 @@ async function read(answerHtml: string, replies: Reply[] = [], timeoutMs = 60, r
   document.body.innerHTML = conversation(answerHtml);
   asked = [];
   reloads = [];
-  document.querySelectorAll('mini-app iframe').forEach((frame, index) => {
+  document.querySelectorAll('mini-app iframe, immersive-entry-chip web-preview iframe').forEach((frame, index) => {
     reloads.push(0);
     answerWith(frame, replies[index], (data, targetOrigin) => asked.push({ data, targetOrigin }));
     const setAttribute = frame.setAttribute.bind(frame);
@@ -303,4 +315,36 @@ it('leaves the page untouched while exporting', async () => {
 
   expect(document.querySelectorAll('mini-app')).toHaveLength(1);
   expect(document.querySelectorAll('elicitations')).toHaveLength(1);
+});
+
+it('exports an HTML report shown in an answer as an artifact, without its title bar', async () => {
+  const html = staticPage('사례 14건');
+  const result = await read(intro + reportChip + '<p>After</p>', [{ title: REPORT_TITLE, html }]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(
+    '아래 다이어그램에서 세 가지 아키텍처 모드를 전환할 수 있습니다.\n\n' +
+      `[Artifact: ${REPORT_FILE}]\n\nAfter`
+  );
+  expect(result.artifacts).toEqual([{ title: REPORT_FILE, version: 'rendered', content: html }]);
+  expect(result.warnings).toEqual([]);
+  expect(asked).toEqual([{ data: { type: 'LLM_EXPORT_GEMINI_VISUAL' }, targetOrigin: FRAME_ORIGIN }]);
+});
+
+it('marks an HTML report whose frame never answers with the title the page shows', async () => {
+  const result = await read(reportChip, [null]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe(`[Visualization unavailable: ${REPORT_TITLE}]`);
+  expect(result.artifacts ?? []).toEqual([]);
+  expect(result.warnings).toEqual([
+    'Gemini: a visualization in message 2 could not be exported: its frame did not answer, also after it was loaded again (reloading the Gemini page may help).',
+  ]);
+});
+
+it('exports a report and a visual of one answer in page order', async () => {
+  const report = staticPage('report');
+  const visual = staticPage('visual');
+  const result = await read(reportChip + miniApp, [{ title: 'Report', html: report }, { title: 'Visual', html: visual }]);
+
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe('[Artifact: Report.html]\n\n[Artifact: Visual.html]');
+  expect(result.artifacts?.map(artifact => artifact.title)).toEqual(['Report.html', 'Visual.html']);
 });

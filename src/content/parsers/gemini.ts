@@ -31,7 +31,19 @@ import { GEMINI_VISUAL_REQUEST, inertDocument } from '../../gemini-visual';
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
 
 /** The marker a visual keeps until, and unless, its frame hands over its document */
-const VISUAL_UNAVAILABLE = '[Visualization unavailable: Untitled]';
+const visualUnavailable = (title: string) => `[Visualization unavailable: ${title || 'Untitled'}]`;
+
+/**
+ * The elements that hold a visual's content frame, in page order: an
+ * interactive visual (`mini-app`), and an HTML report shown in the answer
+ * (`immersive-entry-chip` whose inline preview holds the frame, measured
+ * 2026-12-01). A research report's chip holds a card and no frame; it is
+ * left to `readConversation`.
+ */
+function visualHosts(root: Element): Element[] {
+  return Array.from(root.querySelectorAll('mini-app, immersive-entry-chip'))
+    .filter(host => host.localName === 'mini-app' || host.querySelector('web-preview iframe'));
+}
 
 /** How a visual's frame is asked: for how long, how often, and when a silent one is loaded again */
 interface VisualTiming { timeoutMs: number; reloadAfterMs: number; retryMs: number }
@@ -52,7 +64,7 @@ function contentFrame(host: Element | null): { frame: HTMLIFrameElement | null; 
 }
 
 /**
- * Ask a visual (`host` is its `mini-app`) for its displayed document.
+ * Ask a visual (`host` is the element `visualHosts` found) for its displayed document.
  *
  * The request carries a MessagePort and is addressed to the frame's content
  * origin; the extension's script inside the frame (gemini-visual.ts) answers
@@ -143,7 +155,7 @@ export class GeminiParser extends BaseParser {
   /** How often a visual's frame is asked again */
   visualRetryMs = 300;
 
-  /** The `mini-app` of each visual a marker stands for, by the marker's value */
+  /** The element holding each visual a marker stands for, by the marker's value */
   private readonly visualHosts = new Map<string, Element | null>();
 
   constructor() {
@@ -158,6 +170,11 @@ export class GeminiParser extends BaseParser {
    *   marker where it stood, and `readConversation` asks the frame of the
    *   same visual in `live` for its document. The page gives the visual no
    *   title; its document has one (measured 2026-11-30).
+   * - An HTML report Gemini made is an `immersive-entry-chip` in the answer:
+   *   a title bar (title, saved state, version and export buttons) over an
+   *   inline preview in the same kind of frame, whose document answered the
+   *   same request (measured 2026-12-01). It is exported like a visual; its
+   *   marker names the title the page shows.
    * - `elicitations` (a question with several options) and `follow-up` (one
    *   question with a "yes" button) are follow-up suggestions Gemini shows
    *   under an answer, not part of it. Like `mini-app` and the citation chips,
@@ -165,15 +182,15 @@ export class GeminiParser extends BaseParser {
    */
   private replaceAnswerWidgets(copy: HTMLElement, live: HTMLElement): void {
     copy.querySelectorAll('elicitations, follow-up').forEach(ui => ui.remove());
-    const apps = Array.from(live.querySelectorAll('mini-app'));
-    copy.querySelectorAll('mini-app').forEach((app, index) => {
+    const hosts = visualHosts(live);
+    visualHosts(copy).forEach((host, index) => {
       const id = `visual-${this.visualHosts.size + 1}`;
-      this.visualHosts.set(id, apps[index] ?? null);
+      this.visualHosts.set(id, hosts[index] ?? null);
       const marker = copy.ownerDocument.createElement('p');
       marker.setAttribute('data-export-placeholder', '');
       marker.setAttribute(VISUAL_ATTRIBUTE, id);
-      marker.textContent = VISUAL_UNAVAILABLE;
-      app.replaceWith(marker);
+      marker.textContent = visualUnavailable(host.querySelector('inline-preview .title')?.textContent?.trim() ?? '');
+      host.replaceWith(marker);
     });
   }
 
