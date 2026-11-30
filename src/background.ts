@@ -11,6 +11,7 @@ import { collectClaudeDoc } from './claude-doc-frames';
 import { collectGrokBotPage } from './grok-bot-page-frames';
 import { handleImageRequest } from './image-assets';
 import { collectClaudeVisualization } from './claude-visualization-frames';
+import { collectClaudePageCitations } from './claude-page-citations';
 import {
   executeVersionedContentScript,
   type ExportResponse,
@@ -45,6 +46,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   collectClaudeVisualization(sender.tab.id, message.frameName, message.frameUrl).then(
     html => sendResponse({ success: true, html }),
+    error => sendResponse({ success: false, error: error.message }),
+  );
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type !== 'READ_CLAUDE_CITATIONS') return false;
+  if (!sender.tab?.id || !sender.tab.url || !sender.url || sender.frameId !== 0
+      || new URL(sender.url).origin !== 'https://claude.ai' || new URL(sender.tab.url).origin !== 'https://claude.ai') {
+    sendResponse({ success: false, error: 'Citations must be requested by the Claude conversation.' });
+    return false;
+  }
+  collectClaudePageCitations(sender.tab.id).then(
+    messages => sendResponse({ success: true, messages }),
     error => sendResponse({ success: false, error: error.message }),
   );
   return true;

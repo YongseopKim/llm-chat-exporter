@@ -43,6 +43,7 @@ import { htmlToMarkdown } from '../converter';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
 import { isVisualizationCall, readClaudeVisualizations } from './claude-visualizations';
+import type { PageMessageCitations } from '../../claude-page-citations';
 import { generatedFiles, readGeneratedFile, downloadControl, fileCardDownload } from './generated-files';
 
 const HOSTNAME = 'claude.ai';
@@ -365,6 +366,40 @@ function assistantMarkdown(
   return parts.filter((part) => part !== '').join('\n\n');
 }
 
+/** An answer that searched the web but whose text carries no citations */
+function lacksCitations(message: ApiMessage): boolean {
+  const blocks = message.content ?? [];
+  return message.sender === 'assistant'
+    && blocks.some(block => block.type === 'tool_use' && /^web_?(?:search|fetch)$/i.test(block.name ?? ''))
+    && !blocks.some(block => block.type === 'text' && block.citations?.length);
+}
+
+/**
+ * Fill the citations the conversation API omitted from the message objects
+ * the page renders (see claude-page-citations.ts). A block takes the page's
+ * citations only when its text is identical, so their spans index this text.
+ * Messages the page has not mounted keep their missing sources.
+ */
+async function fillPageCitations(branch: ApiMessage[]): Promise<void> {
+  if (!branch.some(lacksCitations)) return;
+  let response: { success?: boolean; messages?: PageMessageCitations[] } | undefined;
+  try {
+    response = await chrome.runtime.sendMessage({ type: 'READ_CLAUDE_CITATIONS' });
+  } catch {
+    return;
+  }
+  if (!response?.success || !Array.isArray(response.messages)) return;
+  const pages = new Map(response.messages.map(page => [page.uuid, page]));
+  for (const message of branch.filter(lacksCitations)) {
+    const page = pages.get(message.uuid);
+    if (!page) continue;
+    (message.content ?? []).filter(block => block.type === 'text').forEach((block, index) => {
+      const source = page.blocks[index];
+      if (source && source.text === block.text && !block.citations?.length) block.citations = source.citations;
+    });
+  }
+}
+
 /**
  * Claude platform parser
  */
@@ -390,6 +425,7 @@ export class ClaudeParser implements ChatParser {
     const artifacts = new ArtifactHistory();
     const projectFiles: ProjectFile[] = [];
     const branch = currentBranch(conversation);
+    await fillPageCitations(branch);
     const visualizations = await readClaudeVisualizations(branch.flatMap(message => message.sender === 'assistant'
       ? (message.content ?? []).filter(block => block.type === 'tool_use') : []));
     const messages: ParsedMessage[] = branch.map((message) => ({
@@ -403,14 +439,9 @@ export class ClaudeParser implements ChatParser {
     const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings];
     // Measured 2026-11-30: answers that used WebSearch/WebFetch came back with
     // citations [] in every text block while the page showed their source
-    // chips (the page now loads conversations over an RPC). An answer can
-    // search and cite nothing, so the warning says what the API lacked.
-    const uncited = branch.flatMap((message, index) => {
-      const blocks = message.content ?? [];
-      const searched = blocks.some(block => block.type === 'tool_use' && /^web_?(?:search|fetch)$/i.test(block.name ?? ''));
-      const cited = blocks.some(block => block.type === 'text' && block.citations?.length);
-      return message.sender === 'assistant' && searched && !cited ? [index + 1] : [];
-    });
+    // chips (the page now loads conversations over an RPC). What the page
+    // could not supply is reported; an answer can also search and cite nothing.
+    const uncited = branch.flatMap((message, index) => lacksCitations(message) ? [index + 1] : []);
     if (uncited.length) {
       const numbers = uncited.length === 1 ? `message ${uncited[0]}`
         : `messages ${uncited.slice(0, -1).join(', ')} and ${uncited[uncited.length - 1]}`;

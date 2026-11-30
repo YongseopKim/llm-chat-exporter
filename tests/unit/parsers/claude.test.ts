@@ -267,6 +267,48 @@ describe('ClaudeParser', () => {
       ]);
     });
 
+    const pageCitation = {
+      start_index: 0, end_index: 5, url: 'https://docs.x.ai/grok-bot/overview.md', title: '#### Grok Bot',
+      sources: [{ url: 'https://docs.x.ai/grok-bot/overview.md', title: '#### Grok Bot' }],
+    };
+    const searchingAnswers = () => conversation({ current_leaf_message_uuid: 'a3', chat_messages: [
+      message({ uuid: 'h0', content: [text('Compare them')] }),
+      message({ uuid: 'a1', sender: 'assistant', parent_message_uuid: 'h0', content: [...search('s1'), text('Intro'), text('Cited paragraph')] }),
+      message({ uuid: 'h2', parent_message_uuid: 'a1', content: [text('More')] }),
+      message({ uuid: 'a3', sender: 'assistant', parent_message_uuid: 'h2', content: [...search('s2'), text('Another')] }),
+    ] });
+
+    it('fills sources the API omitted from the message objects the page renders', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: searchingAnswers() } });
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request: any) => request.type === 'READ_CLAUDE_CITATIONS'
+        ? { success: true, messages: [{ uuid: 'a1', blocks: [{ text: 'Intro', citations: [] }, { text: 'Cited paragraph', citations: [pageCitation] }] }] }
+        : undefined);
+      const result = await parser.readConversation();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'READ_CLAUDE_CITATIONS' });
+      expect(result.messages[1].contentMarkdown).toBe(
+        'Intro\n\nCited [1] paragraph\n\n[1]: https://docs.x.ai/grok-bot/overview.md "#### Grok Bot"');
+      // a3 was not mounted, so its sources stay missing and are reported.
+      expect(result.warnings).toEqual([
+        'Claude: message 4 used web search, but the conversation API returned no source links for it. If the page shows source chips for it, those sources are missing from this export.',
+      ]);
+    });
+
+    it('applies page sources only to a block whose text is identical', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: searchingAnswers() } });
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request: any) => request.type === 'READ_CLAUDE_CITATIONS'
+        ? { success: true, messages: [{ uuid: 'a1', blocks: [{ text: 'Intro', citations: [] }, { text: 'Cited paragraph, edited', citations: [pageCitation] }] }] }
+        : undefined);
+      const result = await parser.readConversation();
+      expect(result.messages[1].contentMarkdown).toBe('Intro\n\nCited paragraph');
+      expect(result.warnings).toEqual([expect.stringContaining('messages 2 and 4 used web search')]);
+    });
+
+    it('does not ask the page when the API already has the sources', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+      await parser.readConversation();
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith({ type: 'READ_CLAUDE_CITATIONS' });
+    });
+
     it('does not warn when a searching answer has sources or an answer did not search', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation({ current_leaf_message_uuid: 'a3', chat_messages: [
         message({ uuid: 'h0', content: [text('Hi')] }),
