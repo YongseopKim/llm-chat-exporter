@@ -241,6 +241,45 @@ describe('ChatGPT rich response rendering', () => {
     expect((await parser.readConversation()).artifacts![0].content).toContain('Updated report');
   });
 
+  // Measured 2026-12-01 on chatgpt.com/c/6b0d8982: walking up, one stop had
+  // the first two turns mounted with an empty answer element (no children,
+  // height 0). The last snapshot replaced the full one taken earlier, and the
+  // export kept only the artifact marker (68 of 21,802 characters) with a
+  // 1,368-character layout capture and no warning.
+  const walkWith = (parser: ChatGPTParser, onStep: () => void) => {
+    const original = parser.loadAllMessages.bind(parser);
+    vi.spyOn(parser, 'loadAllMessages').mockImplementation(() => original({ timeout: 0, onStep: async () => onStep() }));
+  };
+
+  it('keeps a full answer when a later stop finds its element empty', async () => {
+    const rich = node().querySelector<HTMLElement>('[data-dil-message-id]')!;
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const parser = new ChatGPTParser();
+    walkWith(parser, () => rich.replaceChildren());
+
+    const result = await parser.readConversation();
+
+    const md = htmlToMarkdown(result.messages[0].contentHtml!);
+    expect(md).toContain('**Legal rights**');
+    expect(md).toContain('Wallet A');
+    expect(result.artifacts).toHaveLength(1);
+    expect(result.artifacts![0].content).toContain('Wallet A');
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('warns about an answer whose element was empty at every stop', async () => {
+    node().querySelector<HTMLElement>('[data-dil-message-id]')!.replaceChildren();
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const parser = new ChatGPTParser();
+    walkWith(parser, () => {});
+
+    const result = await parser.readConversation();
+
+    expect(result.warnings).toEqual([
+      'Message 1 (assistant): ChatGPT did not draw this answer while it was read; its text is missing from this export.',
+    ]);
+  });
+
   it('reads sources for all mounted rich answers in one background request', async () => {
     const first = node();
     first.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend', '<span data-d-component="popover-trigger">Sources</span>');

@@ -512,6 +512,27 @@ to the current answer's API URLs. Do not execute callbacks, inspect component
 code, or guess URLs from publisher labels.
 
 
+### ChatGPT Answers Drawn Empty At A Scroll Stop (2026-12-01)
+
+Measured on `chatgpt.com/c/6b0d8982-8850-83ec-bf01-c453089ada19` after two
+follow-up questions: the export 0.10.9 made from the user's tab kept only
+`[Artifact: chatgpt-answer-c0dddd98-....html]` for the first answer (68
+characters, where the 0.10.8 export had 21,802), its layout capture shrank
+from 553,486 to 1,368 characters, and there was no warning. Walking the live
+page upward the way the export does, one stop had turns 1 and 2 mounted with
+an empty `[data-dil-message-id]` (no children, height 0). The snapshot taken
+there replaced the full one taken earlier, and the characters-on-the-page
+check compared the export with that same empty snapshot.
+
+A turn cannot change during an export (export is refused while an answer is
+generating), so a snapshot replaces the kept one only when its live turn holds
+at least as much text, screen reader labels left out. A shorter one changes
+nothing: not the snapshot, its layout capture, file reads or sources. An
+answer whose element was empty at every stop gets a metadata warning naming
+the message. Not determined: why the third message of that export (an
+attached file) came out as `""` instead of `[File: ...]`; the user's tab DOM
+was not captured.
+
 ### ChatGPT Writing Blocks And Doubled Emphasis (2026-11-30)
 
 Measured on conversation `6b0d3a34` (three component-rendered answers). The

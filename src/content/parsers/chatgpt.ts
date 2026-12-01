@@ -132,12 +132,21 @@ export class ChatGPTParser extends BaseParser {
 
   private readonly renderedAnswers = new Map<string, ArtifactData>();
   private readonly renderedSignatures = new Map<string, string>();
+  /** Text length of the live turn each kept snapshot was taken from */
+  private readonly snapshotLengths = new Map<string, number>();
+  /** Kept snapshots whose component-rendered answer was never drawn */
+  private readonly undrawn = new Set<HTMLElement>();
   private readonly fileArtifacts = new Map<string, ArtifactData>();
   private readonly attemptedFiles = new Set<string>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
 
   override async readConversation(): Promise<Conversation> {
     const conversation = await super.readConversation();
+    this.getMessageNodes().forEach((node, index) => {
+      if (this.undrawn.has(node)) {
+        conversation.warnings.push(`Message ${index + 1} (assistant): ChatGPT did not draw this answer while it was read; its text is missing from this export.`);
+      }
+    });
     conversation.artifacts = [...this.renderedAnswers.values(), ...this.fileArtifacts.values()];
     return conversation;
   }
@@ -183,6 +192,8 @@ export class ChatGPTParser extends BaseParser {
     this.collected.clear();
     this.renderedAnswers.clear();
     this.renderedSignatures.clear();
+    this.snapshotLengths.clear();
+    this.undrawn.clear();
     this.imageCache.clear();
     this.fileArtifacts.clear();
     this.attemptedFiles.clear();
@@ -360,6 +371,13 @@ export class ChatGPTParser extends BaseParser {
         return;
       }
       keys.push(key);
+      // Export is refused while an answer is generating, so a turn cannot
+      // change during the walk: less text than its kept snapshot is a render
+      // ChatGPT has not finished drawing, never the newer content. Measured
+      // 2026-12-01: an answer element was empty (no children, height 0) at
+      // one stop, and that snapshot replaced the full one taken earlier.
+      const length = this.visibleTextLength(node);
+      if (this.collected.has(key) && length < this.snapshotLengths.get(key)!) continue;
       const snapshot = node.cloneNode(true) as HTMLElement;
       // A generated blob URL can be revoked when its answer unmounts. Read its
       // bytes while mounted, before the scroll walk detaches this window.
@@ -440,10 +458,21 @@ export class ChatGPTParser extends BaseParser {
         const sources = this.citationSources.get(cacheKey) || [];
         if (sources.length) writeCitationSources(clonedCitations[index], sources);
       }
+      const previous = this.collected.get(key);
+      if (previous) this.undrawn.delete(previous);
+      if (richAnswers.some(rich => !rich.firstElementChild && !rich.textContent?.trim())) this.undrawn.add(snapshot);
       this.collected.set(key, snapshot);
+      this.snapshotLengths.set(key, length);
     }
 
     this.order = mergeTurnOrder(this.order, keys);
+  }
+
+  /** Characters a reader sees in a turn, leaving out screen reader labels. */
+  private visibleTextLength(node: HTMLElement): number {
+    const count = (text: string | null) => (text || '').replace(/\s+/g, '').length;
+    return count(node.textContent) - Array.from(node.querySelectorAll('.sr-only'))
+      .reduce((sum, label) => sum + count(label.textContent), 0);
   }
 
   /**
