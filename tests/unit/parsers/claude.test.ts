@@ -303,6 +303,35 @@ describe('ClaudeParser', () => {
       expect(result.warnings).toEqual([expect.stringContaining('messages 2 and 4 used web search')]);
     });
 
+    // Measured 2026-12-01 on claude.ai/chat/642ff8f0: the sixth message
+    // searched and read 12 pages, and cited none of them. The page's own
+    // message object held 0 citations and the page showed no source chips,
+    // yet the export warned that its sources were missing.
+    it('does not warn about an answer the page holds with the same text and no sources', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: searchingAnswers() } });
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request: any) => request.type === 'READ_CLAUDE_CITATIONS'
+        ? { success: true, messages: [
+          { uuid: 'a1', blocks: [{ text: 'Intro', citations: [] }, { text: 'Cited paragraph', citations: [pageCitation] }] },
+          { uuid: 'a3', blocks: [{ text: 'Another', citations: [] }] },
+        ] }
+        : undefined);
+      const result = await parser.readConversation();
+      expect(result.messages[3].contentMarkdown).toBe('Another');
+      expect(result.warnings).toEqual([]);
+    });
+
+    it('keeps the warning when the page holds the answer with different text', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: searchingAnswers() } });
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request: any) => request.type === 'READ_CLAUDE_CITATIONS'
+        ? { success: true, messages: [
+          { uuid: 'a1', blocks: [{ text: 'Intro', citations: [] }, { text: 'Cited paragraph', citations: [pageCitation] }] },
+          { uuid: 'a3', blocks: [{ text: 'Another, edited', citations: [] }] },
+        ] }
+        : undefined);
+      const result = await parser.readConversation();
+      expect(result.warnings).toEqual([expect.stringContaining('message 4 used web search')]);
+    });
+
     it('does not ask the page when the API already has the sources', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       await parser.readConversation();
