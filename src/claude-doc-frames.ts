@@ -218,7 +218,7 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
   if (!initial.tabs) return initial.body.html;
 
   const wasExpanded = initial.tabs.expanded;
-  let selected = initial.tabs.selected;
+  let startingTab: { index: number; label: string; body: DocEditor } | undefined;
   let fallbackBody: DocEditor | undefined = initial.body;
   try {
     let tabs: DocTabs;
@@ -232,21 +232,24 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
       if (!fallbackBody) throw error;
       return fallbackBody.html;
     }
-    selected = tabs.selected;
+    const selected = tabs.selected;
     if (tabs.labels.length === 1) {
       const body = fallbackBody ?? await waitForView(async () => (await read({ tabTitle: tabs.labels[0] })).body,
         `tab "${tabs.labels[0]}" of "${title}"`);
       return body.html;
     }
 
-    const startingBody = fallbackBody ?? await waitForView(async () => (await read({ tabTitle: tabs.labels[selected] })).body,
+    const startingLabel = tabs.labels[selected];
+    const startingBody = await waitForView(async () => (await read({ tabTitle: startingLabel })).body,
       `the starting tab of "${title}"`);
+    startingTab = { index: selected, label: startingLabel, body: startingBody };
     let previous = startingBody;
 
     const parts: string[] = [];
     for (const [index, label] of tabs.labels.entries()) {
       const body = index === selected ? startingBody : await waitForView(async () => {
-        const view = await read({ select: index, tabTitle: label });
+        // The narrow viewer can close the tab list during a tab change.
+        const view = await read({ expanded: true, select: index, tabTitle: label });
         // The host renames the same editor before its new tab content arrives.
         return view.tabs?.selected === index && view.body?.text !== previous.text ? view.body : undefined;
       }, `tab "${label}" of "${title}"`);
@@ -256,7 +259,13 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
     }
     return parts.join('\n');
   } finally {
-    if (selected >= 0) await read({ select: selected });
-    if (!wasExpanded) await read({ expanded: false });
+    if (startingTab) {
+      const { index, label, body } = startingTab;
+      await waitForView(async () => {
+        const view = await read({ expanded: true, select: index, tabTitle: label });
+        return view.tabs?.selected === index && view.body?.text === body.text ? true : undefined;
+      }, `the starting tab of "${title}"`, 2000).catch(() => undefined);
+    }
+    await read({ expanded: wasExpanded });
   }
 }

@@ -1026,7 +1026,8 @@ describe('E2E: Export Flow', () => {
           ? '<button aria-label="Overview, tabs" data-testid="tab-rail-trigger" aria-expanded="false">Overview</button>'
           : '<button aria-label="Tabs" aria-expanded="false">Tabs</button>';
         const tree = `<div role="tree" aria-label="Tabs" ${tabRail ? '' : 'hidden'}><div role="treeitem" aria-label="Overview" tabindex="0"><button>Overview</button></div>
-          <div role="treeitem" aria-label="Details" tabindex="-1"><button>Details</button></div></div>`;
+          <div role="treeitem" aria-label="Details" tabindex="-1"><button>Details</button></div>${tabRail
+          ? '<div role="treeitem" aria-label="Summary" tabindex="-1"><button>Summary</button></div>' : ''}</div>`;
         const tabNavigation = `<div role="toolbar" aria-label="Document actions">${toggle}</div>${tabRail
           ? '<div role="tree" aria-label="Tabs" hidden><div role="treeitem" aria-label="Hidden duplicate" tabindex="0"><button>Hidden duplicate</button></div></div>' +
             `<div id="tab-panel" hidden>${tree}</div>` : tree}`;
@@ -1042,11 +1043,13 @@ describe('E2E: Export Flow', () => {
           };
           const first=${JSON.stringify(srcdoc).replace(/<\//g, '<\\/')};
           const second='<div class="ProseMirror" role="textbox" aria-label="Details"><p>Full second tab.</p></div>';
+          const third='<div class="ProseMirror" role="textbox" aria-label="Summary"><p>Full third tab.</p></div>';
+          const bodies=[first,second,third];
           rows.forEach((row,i)=>row.querySelector('button').onclick=()=>{
             rows.forEach((r,j)=>r.tabIndex=i===j?0:-1);
             const iframe=document.querySelector('iframe');
-            if(i)iframe.srcdoc=${JSON.stringify(body.replace('aria-label="Overview"', 'aria-label="Details"'))};
-            setTimeout(()=>{iframe.srcdoc=i?second:first;},320);
+            if(i===1)iframe.srcdoc=${JSON.stringify(body.replace('aria-label="Overview"', 'aria-label="Details"'))};
+            setTimeout(()=>{iframe.srcdoc=bodies[i]; if(panel.id && !panel.hidden) toggle.click();},320);
           });
         </script>`;
         const picture = `<iframe data-testid="lfile-snapshot-view" aria-label="Document (picture)" sandbox="allow-scripts"
@@ -1076,6 +1079,7 @@ describe('E2E: Export Flow', () => {
         expect(artifact?.content).not.toContain('Static picture copy.');
         expect(artifact?.content).toContain('## Overview');
         expect(artifact?.content).toContain('## Details\n\nFull second tab.');
+        if (tabRail) expect(artifact?.content).toContain('## Summary\n\nFull third tab.');
         expect(artifact?.content).not.toContain('Hidden duplicate');
         const navigation = page.frames().find(frame => frame.url() === frameUrl)!;
         expect(await navigation.$eval(`${tabRail ? '#tab-panel ' : ''}[role="treeitem"][tabindex="0"]`, row => row.getAttribute('aria-label'))).toBe('Overview');
