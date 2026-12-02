@@ -26,7 +26,7 @@ import type { RichSources } from '../../chatgpt-rich-sources';
 import { inlineImages } from '../converter';
 import { waitForDom } from './dom-wait';
 import { DIL_SELECTOR, normalizeDil, captureDilHtml } from './chatgpt-dil';
-import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename } from './generated-files';
+import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename, type GeneratedFile } from './generated-files';
 
 /**
  * Matches ChatGPT project chat URLs. The trailing name slug is optional —
@@ -144,6 +144,8 @@ export class ChatGPTParser extends BaseParser {
   private readonly undrawn = new Set<HTMLElement>();
   private readonly fileArtifacts = new Map<string, ArtifactData>();
   private readonly attemptedFiles = new Set<string>();
+  private readonly fileTitlesByTurn = new Map<string, Map<string, string>>();
+  private readonly expandedFileLists = new Set<string>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
 
   override async readConversation(): Promise<Conversation> {
@@ -203,6 +205,8 @@ export class ChatGPTParser extends BaseParser {
     this.imageCache.clear();
     this.fileArtifacts.clear();
     this.attemptedFiles.clear();
+    this.fileTitlesByTurn.clear();
+    this.expandedFileLists.clear();
     this.richSources.clear();
     this.order = [];
     this.citationSources.clear();
@@ -336,6 +340,66 @@ export class ChatGPTParser extends BaseParser {
       ? parent : node;
   }
 
+  private async snapshotGeneratedFiles(node: HTMLElement, key: string): Promise<string> {
+    const titles = this.fileTitlesByTurn.get(key) ?? new Map<string, string>();
+    this.fileTitlesByTurn.set(key, titles);
+    const files = new Map<string, GeneratedFile>();
+    const add = (file: GeneratedFile) => files.set(file.title, file);
+    generatedFiles(node).forEach(add);
+    for (const control of node.querySelectorAll<HTMLElement>('[data-d-component="pressable"][role="link"][aria-label]')) {
+      const zip = /^Open\s+(.+?)\s*\(\.zip\)$/i.exec(control.getAttribute('aria-label') || '');
+      if (zip) add({ title: `${zip[1]}.zip`, control });
+    }
+
+    const opened: HTMLButtonElement[] = [];
+    try {
+      for (const button of node.querySelectorAll<HTMLButtonElement>('button[aria-controls][aria-expanded="false"]')) {
+        const count = /^(?:Show\s+)?(\d+)\s*(?:개 더|more(?: files?)?)$/i.exec(button.textContent?.trim() || '');
+        const list = node.ownerDocument.getElementById(button.getAttribute('aria-controls') || '');
+        if (!count || !list || !node.contains(list)) continue;
+        const before = generatedFiles(list);
+        if (!before.length) continue;
+        const listKey = JSON.stringify([key, count[1], before.map(file => file.title)]);
+        if (this.expandedFileLists.has(listKey)) continue;
+        button.click();
+        opened.push(button);
+        try {
+          const expanded = await waitForDom(() => {
+            const current = node.ownerDocument.getElementById(button.getAttribute('aria-controls') || '');
+            if (!current || !node.contains(current)) return null;
+            const candidates = generatedFiles(current);
+            return candidates.length >= before.length + Number(count[1]) ? candidates : null;
+          });
+          expanded.forEach(add);
+          this.expandedFileLists.add(listKey);
+        } catch {
+          this.loadingWarnings.push('ChatGPT: the collapsed generated file list did not finish opening.');
+          this.expandedFileLists.add(listKey);
+          generatedFiles(node).forEach(add);
+        }
+      }
+
+      for (const file of files.values()) {
+        const fileKey = `${key}:${file.title}:${file.link?.href || ''}`;
+        if (this.attemptedFiles.has(fileKey)) continue;
+        this.attemptedFiles.add(fileKey);
+        titles.set(file.title, file.title);
+        try {
+          const artifact = await readGeneratedFile(file, 'ChatGPT');
+          this.fileArtifacts.set(fileKey, artifact);
+          titles.set(file.title, artifact.title);
+        } catch (error) {
+          this.loadingWarnings.push(`ChatGPT: could not export generated file "${file.title}": ${(error as Error).message}`);
+        }
+      }
+    } finally {
+      for (const button of opened) {
+        if (button.isConnected && button.getAttribute('aria-expanded') === 'true') button.click();
+      }
+    }
+    return titles.size ? fileMarkersHtml(Array.from(new Set(titles.values()), title => ({ title })), node.ownerDocument) : '';
+  }
+
   /** Clone newly mounted turns before ChatGPT unmounts them again. */
   private async snapshotMountedMessages(): Promise<void> {
     const keys: string[] = [];
@@ -433,15 +497,7 @@ export class ChatGPTParser extends BaseParser {
       if (snapshot.querySelector('img[src^="blob:"]')) {
         snapshot.innerHTML = await inlineImages(snapshot.innerHTML, { cache: this.imageCache, warnings: this.loadingWarnings });
       }
-      const files = this.extractRole(node) === 'assistant' ? generatedFiles(node) : [];
-      for (const file of files) {
-        const fileKey = `${key}:${file.title}:${file.link?.href || ''}`;
-        if (this.attemptedFiles.has(fileKey)) continue;
-        this.attemptedFiles.add(fileKey);
-        try { this.fileArtifacts.set(fileKey, await readGeneratedFile(file, 'ChatGPT')); }
-        catch (error) { this.loadingWarnings.push(`ChatGPT: could not export generated file "${file.title}": ${(error as Error).message}`); }
-      }
-      const fileMarkers = files.length ? fileMarkersHtml(files, node.ownerDocument) : '';
+      const fileMarkers = this.extractRole(node) === 'assistant' ? await this.snapshotGeneratedFiles(node, key) : '';
       if (fileMarkers) snapshot.insertAdjacentHTML('beforeend', fileMarkers);
       const richAnswers = Array.from(node.querySelectorAll<HTMLElement>(DIL_SELECTOR));
       for (const [index, rich] of richAnswers.entries()) {

@@ -929,9 +929,11 @@ describe('E2E: Export Flow', () => {
     },
     { title: 'Renamed report', label: 'Old report title', heading: 'Renamed report' },
     { title: 'SVG report', label: 'SVG report', heading: 'SVG report', diagram: true },
+    { title: 'Tabbed document', label: 'Overview', heading: 'Tabbed document', tabs: true },
   ])('exports Claude Docs from nested sandboxed frames: $title', async (testCase) => {
     const { title, label, heading } = testCase;
     const diagram = 'diagram' in testCase && testCase.diagram;
+    const tabs = 'tabs' in testCase && testCase.tabs;
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const frameUrl = `https://${artifactId}.frame.claudeusercontent.com/`;
     const widget = diagram ? '<style>:root{--diagram-fill:rgb(232,218,255);--diagram-axis:rgb(50,40,60)}</style><div data-lfile-widget="diagram" data-lfile-widget-state="live"><svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages"><defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z" fill="var(--diagram-axis)"/></marker></defs><rect x="24" y="40" width="200" height="80" fill="var(--diagram-fill)"/><text x="30" y="70" fill="var(--diagram-axis)">Single administrator</text><path d="M240 98H264" stroke="var(--diagram-axis)" marker-end="url(#ledger-arrow)"/></svg></div><p>Ledger structure: six stages</p>' : '';
@@ -950,7 +952,22 @@ describe('E2E: Export Flow', () => {
         // runtime widget. Do not let that initial editor count as complete.
         const hydrate = diagram ? `setTimeout(()=>{document.querySelector('[data-lfile-embed-body]').innerHTML=${JSON.stringify(widget)};},5000);` : '';
         const srcdoc = `<body><script>document.body.innerHTML=${JSON.stringify(body)};${hydrate}<\/script></body>`;
-        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: `<iframe data-testid="ldoc-iframe" sandbox="allow-scripts" srcdoc="${srcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>` });
+        const tabNavigation = `<div role="toolbar" aria-label="Document actions"><button aria-label="Tabs" aria-expanded="false">Tabs</button></div>
+          <div role="tree" aria-label="Tabs" hidden><div role="treeitem" aria-label="Overview" tabindex="0"><button>Overview</button></div>
+          <div role="treeitem" aria-label="Details" tabindex="-1"><button>Details</button></div></div>`;
+        const tabScript = `<script>
+          const toggle=document.querySelector('button[aria-label="Tabs"]');const tree=document.querySelector('[role="tree"]');
+          const rows=[...tree.querySelectorAll('[role="treeitem"]')];
+          toggle.onclick=()=>{tree.hidden=!tree.hidden;toggle.setAttribute('aria-expanded',String(!tree.hidden));};
+          const first=${JSON.stringify(srcdoc).replace(/<\//g, '<\\/')};
+          const second='<div class="ProseMirror" role="textbox" aria-label="Details"><p>Full second tab.</p></div>';
+          rows.forEach((row,i)=>row.querySelector('button').onclick=()=>{
+            rows.forEach((r,j)=>r.tabIndex=i===j?0:-1);
+            setTimeout(()=>{document.querySelector('iframe').srcdoc=i?second:first;},60);
+          });
+        </script>`;
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body:
+          `${tabs ? tabNavigation : ''}<iframe data-testid="ldoc-iframe" sandbox="allow-scripts" srcdoc="${srcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>${tabs ? tabScript : ''}` });
       } else if (url.origin === 'https://claude.ai' && url.pathname === CLAUDE_API_PATH) {
         void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(getClaudeConversation()) });
       } else { void request.continue(); }
@@ -970,6 +987,13 @@ describe('E2E: Export Flow', () => {
       expect(artifact?.content).toContain('Complete ending.');
       expect(artifact?.content).toContain('| [Evidence](https://example.org/report) |');
       expect(artifact?.content).not.toContain('hidden reasoning');
+      if (tabs) {
+        expect(artifact?.content).toContain('## Overview');
+        expect(artifact?.content).toContain('## Details\n\nFull second tab.');
+        const navigation = page.frames().find(frame => frame.url() === frameUrl)!;
+        expect(await navigation.$eval('[role="treeitem"][tabindex="0"]', row => row.getAttribute('aria-label'))).toBe('Overview');
+        expect(await navigation.$eval('button[aria-label="Tabs"]', button => button.getAttribute('aria-expanded'))).toBe('false');
+      }
       if (diagram) {
         const encoded = artifact.content.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
         expect(encoded).toBeDefined();
@@ -1295,6 +1319,62 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
+  it('exports the ChatGPT ZIP link and every card behind the file list disclosure', async () => {
+    const url = 'https://chatgpt.com/c/generated-files-disclosure';
+    const html = `<!doctype html><html><body><main>
+      <div data-turn-key="files">
+        <div data-content-search-unit-key="files:0:user"><div class="whitespace-pre-wrap">Prepare the files</div></div>
+        <div data-content-search-unit-key="files:2:assistant">
+          <div data-markdown-text-style="assistant-message"><div data-dil-message-id="files"><p>Files are ready.</p>
+            <span data-d-component="pressable" role="link" aria-label="Open 전체 문서 다운로드 (.zip)" data-file="career.zip">전체 문서 다운로드 (.zip)</span>
+          </div></div>
+          <div id="list"></div><button aria-controls="list" aria-expanded="false">1개 더</button>
+        </div>
+      </div>
+      </main><script>
+        function download(name){
+          const blob=new Blob([name],{type:name.endsWith('.zip')?'application/zip':'text/plain'});
+          const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();URL.revokeObjectURL(link.href);
+        }
+        function card(name){
+          const row=document.createElement('span');
+          row.innerHTML='<button aria-label="'+name+' 미리보기 열기"></button><button aria-label="파일 다운로드"></button>';
+          row.lastElementChild.onclick=()=>download(name);return row;
+        }
+        const list=document.getElementById('list');
+        list.append(card('visible.md'));
+        const button=document.querySelector('button[aria-controls="list"]');
+        button.onclick=()=>{
+          const open=button.getAttribute('aria-expanded')==='true';button.setAttribute('aria-expanded',String(!open));
+          if(open)list.lastElementChild.remove();else setTimeout(()=>list.append(card('hidden.md')),80);
+        };
+        document.querySelector('[data-file]').onclick=()=>download('career.zip');
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url);
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const rows = response.data!.split('\n').map(row => JSON.parse(row));
+      const files = rows.filter(row => row.version === 'file');
+      expect(files.map(row => row.title).sort()).toEqual(['career.zip', 'hidden.md', 'visible.md']);
+      for (const file of files) {
+        expect(Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8').toString()).toBe(file.title);
+        expect(rows.find(row => row.role === 'assistant').content).toContain(`[Artifact: ${file.title}]`);
+      }
+      expect(rows[0].warnings).toBeUndefined();
+      expect(await page.$eval('button[aria-controls="list"]', n => n.getAttribute('aria-expanded'))).toBe('false');
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   it.each(['grok', 'gemini'] as const)('preserves original generated %s file bytes through the installed extension', async (platform) => {
     const isPdf = platform === 'gemini';
     const url = isPdf ? 'https://gemini.google.com/app/generated-pdf-fixture' : 'https://grok.com/c/regular-download-fixture';
@@ -1349,6 +1429,76 @@ describe('E2E: Export Flow', () => {
       expect(Buffer.from(files[0].content, isPdf ? 'base64' : 'utf8')).toEqual(bytes);
       expect(records.find(r => r.role === 'assistant').content).toBe(`Before\n\n[Artifact: ${title}]\n\nAfter`);
       expect(await page.evaluate(() => document.body.dataset.driveClicked)).toBeUndefined();
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
+  it('opens a collapsed Gemini file card and collects the original PDF from its cross-origin preview', async () => {
+    const url = 'https://gemini.google.com/app/collapsed-pdf-fixture';
+    const origin = `https://${'3a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
+    const shim = `${origin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com`;
+    const bytes = Buffer.from('%PDF-1.4\nOriginal\xff', 'latin1');
+    const renderer = `<!doctype html><html><body><canvas></canvas><script>
+      window.addEventListener('message', event => {
+        if (event.origin !== 'https://gemini.google.com' || event.data !== 'export-pdf') return;
+        const blob = new Blob([Uint8Array.from(atob('${bytes.toString('base64')}'), c => c.charCodeAt(0))], { type: 'application/pdf' });
+        const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'OriginalResume.pdf';
+        link.click(); URL.revokeObjectURL(link.href);
+      });
+      </script></body></html>`;
+    const preview = `<generated-pdf-preview><div class="title" title="Resume.pdf">Resume</div>
+      <button aria-haspopup="true" aria-expanded="false" aria-controls="pdf-menu">내보내기</button><button aria-label="닫기"></button>
+      <web-preview><iframe src="${shim.replace(/&/g, '&amp;')}" sandbox="allow-same-origin allow-scripts allow-downloads"></iframe></web-preview>
+      </generated-pdf-preview>`;
+    const card = '<div class="chip-lr"><div class="file-name-lr" title="Resume.pdf">Resume</div><div class="file-type-lr">PDF</div><div class="open-button"><button>열기</button></div></div>';
+    const root = `<!doctype html><html><body><main>
+      <user-query><div class="query-text">Make the original resume.</div></user-query>
+      <model-response><div class="response-container-content"><message-content><div class="markdown"><p>Before</p>
+      <generated-file>${card}</generated-file><p>After</p></div></message-content></div></model-response>
+      </main><div id="pdf-menu" hidden><gem-menu-item role="menuitem" value="download_pdf">PDF</gem-menu-item></div>
+      <script>
+        const host = document.querySelector('generated-file');
+        const menu = document.getElementById('pdf-menu');
+        host.onclick = event => {
+          const b = event.target.closest('button'); if (!b) return;
+          if (b.closest('.open-button')) {
+            host.innerHTML = ${JSON.stringify(preview)};
+            const frame = host.querySelector('iframe'); let sent = false;
+            frame.onload = () => {
+              if (sent) return; sent = true;
+              frame.contentWindow.postMessage({ body: ${JSON.stringify(renderer).replace(/<\//g, '<\\/')}, mimeType: 'text/html' }, '${origin}');
+            };
+          } else if (b.getAttribute('aria-label') === '닫기') {
+            host.innerHTML = ${JSON.stringify(card)};
+          } else if (b.getAttribute('aria-controls') === 'pdf-menu') {
+            b.setAttribute('aria-expanded', 'true'); menu.hidden = false;
+          }
+        };
+        menu.firstElementChild.onclick = () => {
+          host.querySelector('[aria-controls="pdf-menu"]').setAttribute('aria-expanded', 'false'); menu.hidden = true;
+          host.querySelector('iframe').contentWindow.postMessage('export-pdf', '${origin}');
+        };
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url || request.url() === shim) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: request.url() === url ? root : SAFE_CONTENT_FRAME_SHIM });
+      else if (request.url().startsWith('blob:')) void request.continue();
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url);
+      const result = await exportCurrentPage(browser, url);
+      expect(result.success, result.error).toBe(true);
+      const rows = result.data!.split('\n').map(row => JSON.parse(row));
+      const pdf = rows.find(row => row.version === 'file');
+      expect(pdf).toMatchObject({ title: 'OriginalResume.pdf', mime_type: 'application/pdf', size_bytes: bytes.length });
+      expect(Buffer.from(pdf.content, 'base64')).toEqual(bytes);
+      expect(rows.find(r => r.role === 'assistant').content).toBe('Before\n\n[Artifact: OriginalResume.pdf]\n\nAfter');
+      expect(rows[0].warnings).toBeUndefined();
+      expect(await page.$('generated-file .open-button')).not.toBeNull();
     } finally {
       page.off('request', intercept);
       await page.setRequestInterception(false);

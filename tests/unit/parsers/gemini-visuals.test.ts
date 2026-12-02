@@ -136,6 +136,27 @@ it('exports an interactive visual as an artifact named after its title', async (
   expect(result.warnings).toEqual([]);
 });
 
+it('opens a collapsed Canvas code card and restores it after saving the frame', async () => {
+  const closed = `<gem-processing-card class="completed"><mat-icon data-mat-icon-name="code_blocks"></mat-icon>
+    <span class="card-title">Architecture</span><div class="open-button"><button>Open</button></div></gem-processing-card>`;
+  document.body.innerHTML = conversation(`<p>Before</p><immersive-entry-chip>${closed}</immersive-entry-chip><p>After</p>`);
+  const chip = document.querySelector('immersive-entry-chip')!;
+  chip.addEventListener('click', event => {
+    const button = (event.target as Element).closest('button');
+    if (button?.matches('.open-button button')) {
+      chip.innerHTML = `<inline-preview><web-preview><iframe src="${FRAME_ORIGIN}/gemini-code-immersive/shim.html"></iframe></web-preview>
+        <button aria-label="Close"></button></inline-preview>`;
+      answerWith(chip.querySelector('iframe')!, { title: 'Architecture', html: staticPage('Complete view') });
+    } else if (button?.getAttribute('aria-label') === 'Close') chip.innerHTML = closed;
+  });
+  const parser = new GeminiParser();
+  vi.spyOn(parser, 'loadAllMessages').mockResolvedValue();
+  const result = await parser.readConversation();
+  expect(result.artifacts).toEqual([{ title: 'Architecture.html', version: 'rendered', content: staticPage('Complete view') }]);
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe('Before\n\n[Artifact: Architecture.html]\n\nAfter');
+  expect(chip.querySelector('.open-button')).not.toBeNull();
+});
+
 // The request is a window message, so the visual's own scripts receive its
 // port too and can answer before the extension's script does (shown in Chrome
 // by the e2e test "does not take the markup a Gemini visual frame answers

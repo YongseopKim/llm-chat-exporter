@@ -39,7 +39,14 @@ async function build() {
     format: 'iife',
   });
 
-  const contexts = [backgroundContext, contentContext, geminiVisualFrameContext];
+  const geminiPdfFrameContext = await esbuild.context({
+    ...commonOptions,
+    entryPoints: ['src/gemini-pdf-frame.ts'],
+    outfile: 'dist/gemini-pdf-frame.js',
+    format: 'iife',
+  });
+
+  const contexts = [backgroundContext, contentContext, geminiVisualFrameContext, geminiPdfFrameContext];
 
   if (isWatch) {
     console.log('Watching for changes...');

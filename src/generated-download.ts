@@ -6,35 +6,44 @@ export interface CapturedDownload {
 }
 
 /** Serialized into MAIN. Use the page's own download handler, without guessing its API. */
-export async function readGeneratedDownload(token: string, title: string): Promise<CapturedDownload | { error: string }> {
+export async function readGeneratedDownload(token: string, title: string, frameReply?: MessagePort): Promise<CapturedDownload | { error: string }> {
   try {
     const origin = document.location.origin;
+    const geminiFrameOrigin = /^https:\/\/[a-z0-9-]+\.scf\.usercontent\.goog$/;
+    const allowedOrigin = frameReply ? geminiFrameOrigin.test(origin)
+      : ['https://chatgpt.com', 'https://claude.ai', 'https://grok.com', 'https://gemini.google.com'].includes(origin);
     if (!/^llm-export-download-[a-z0-9-]+$/i.test(token) || !title.trim()
-        || !['https://chatgpt.com', 'https://claude.ai', 'https://grok.com', 'https://gemini.google.com'].includes(origin)) {
+        || !allowedOrigin) {
       throw new Error('Invalid generated download request.');
     }
     const controls = document.querySelectorAll<HTMLElement>(`[data-llm-export-download="${token}"]`);
-    if (controls.length !== 1 || !controls[0].isConnected || controls[0].closest('[hidden], [inert], [aria-hidden="true"]')) {
+    const control = controls[0];
+    if (!frameReply && (controls.length !== 1 || !control.isConnected || control.closest('[hidden], [inert], [aria-hidden="true"]'))) {
       throw new Error('The generated file download control is unavailable.');
     }
-    const control = controls[0];
-    const label = (control.getAttribute('aria-label') || control.textContent || '').trim();
-    const isGeminiPdf = origin === 'https://gemini.google.com';
+    const label = (control?.getAttribute('aria-label') || control?.textContent || '').trim();
+    const isGeminiPdf = !!frameReply || origin === 'https://gemini.google.com';
+    let preview: Element | null = null;
     const isFileDownload = () => {
       if (isGeminiPdf) {
         if (!control.matches('gem-menu-item[role="menuitem"][value="download_pdf"]:not([aria-disabled="true"])')) return false;
         const triggers = document.querySelectorAll('model-response generated-file generated-pdf-preview button[aria-expanded="true"][aria-controls]');
-        return Array.from(triggers).some(trigger =>
+        const trigger = Array.from(triggers).find(trigger =>
           document.getElementById(trigger.getAttribute('aria-controls') || '')?.contains(control));
+        preview = trigger?.closest('generated-pdf-preview') ?? null;
+        return !!preview;
       }
       if (origin === 'https://grok.com') {
         return control.matches('button:not(:disabled)')
           && !!control.closest('[data-testid="assistant-message"] [data-attachment][data-variant="file"]')
           && [`${title} 다운로드`, `Download ${title}`, `${title} Download`].includes(label);
       }
+      if (origin === 'https://chatgpt.com' && control.matches('[data-d-component="pressable"][role="link"]')) {
+        return /^Open\s+.+\(\.zip\)$/i.test(label) && !!control.closest('[data-content-search-unit-key$=":assistant"]');
+      }
       return /^(?:파일\s*다운로드|Download(?:\s+.*)?)$/i.test(label);
     };
-    if (!isFileDownload()) throw new Error('The selected control is not a file download.');
+    if (!frameReply && !isFileDownload()) throw new Error('The selected control is not a file download.');
     const root = document.documentElement;
     if (root.hasAttribute('data-llm-export-reading-download')) throw new Error('Another generated file is being read.');
     root.setAttribute('data-llm-export-reading-download', token);
@@ -44,9 +53,42 @@ export async function readGeneratedDownload(token: string, title: string): Promi
     const previousFocus = document.activeElement as HTMLElement | null;
     const blobs = new Map<string, Blob>();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let resolve!: (value: { url: string; title: string; blob?: Blob }) => void;
+    type Selection = { url: string; title: string; blob?: Blob } | { captured: CapturedDownload };
+    let resolve!: (value: Selection) => void;
     let reject!: (error: Error) => void;
-    const selected = new Promise<{ url: string; title: string; blob?: Blob }>((yes, no) => { resolve = yes; reject = no; });
+    const selected = new Promise<Selection>((yes, no) => { resolve = yes; reject = no; });
+    const maxBytes = 25 * 1024 * 1024;
+
+    // The PDF viewer can handle the menu command and create the download in
+    // its own realm. Arm only the frame belonging to this menu's preview.
+    const armPreview = async (host: Element): Promise<MessagePort | undefined> => {
+      const started = Date.now();
+      let reloaded = false;
+      while (Date.now() - started < 3200 && host.isConnected && control.isConnected) {
+        const frame = host.querySelector<HTMLIFrameElement>('web-preview iframe');
+        if (!frame?.contentWindow) return undefined;
+        const src = frame.getAttribute('src');
+        const target = new URL(frame.src);
+        if (!src || !geminiFrameOrigin.test(target.origin)) return undefined;
+        const channel = new MessageChannel();
+        const ready = await new Promise<boolean>(done => {
+          const limit = setTimeout(() => done(false), 120);
+          channel.port1.onmessage = event => {
+            if (event.data?.ready !== true) return;
+            clearTimeout(limit);
+            done(true);
+          };
+          frame.contentWindow!.postMessage({ type: 'LLM_EXPORT_GEMINI_PDF', token, title }, target.origin, [channel.port2]);
+        });
+        if (ready) return channel.port1;
+        channel.port1.postMessage('cancel');
+        channel.port1.close();
+        if (!reloaded && Date.now() - started > 800) {
+          reloaded = true;
+          frame.setAttribute('src', src);
+        }
+      }
+    };
     const accept = (href: string, filename?: string): boolean => {
       let url: URL;
       try { url = new URL(href, document.baseURI); } catch { return false; }
@@ -75,17 +117,37 @@ export async function readGeneratedDownload(token: string, title: string): Promi
       const link = event.target.closest('a');
       if (link && accept(link.href, link.download)) { event.preventDefault(); event.stopImmediatePropagation(); }
     };
-    let download: { url: string; title: string; blob?: Blob };
+    let download: Selection;
+    let armed: MessagePort | undefined;
     try {
+      if (preview) armed = await armPreview(preview);
       HTMLAnchorElement.prototype.click = interceptClick;
       window.open = interceptOpen;
       URL.createObjectURL = interceptCreate;
       document.addEventListener('click', interceptEvent, true);
       timer = setTimeout(() => reject(new Error('The page did not expose a generated file download.')), 10000);
-      control.click();
+      if (frameReply) {
+        frameReply.onmessage = event => {
+          if (event.data === 'cancel') reject(new Error('The PDF capture was closed.'));
+        };
+        frameReply.postMessage({ ready: true });
+      } else {
+        if (armed) armed.onmessage = event => {
+          const file = event.data as CapturedDownload | null;
+          if (file?.mime_type === 'application/pdf' && typeof file.title === 'string' && /\.pdf$/i.test(file.title)
+              && Number.isInteger(file.size_bytes) && file.size_bytes >= 5 && file.size_bytes <= maxBytes
+              && typeof file.base64 === 'string' && file.base64.length === 4 * Math.ceil(file.size_bytes / 3)
+              && file.base64.startsWith('JVBERi0')) resolve({ captured: file });
+        };
+        control.click();
+      }
       download = await selected;
     } finally {
       if (timer) clearTimeout(timer);
+      if (armed) {
+        armed.postMessage('cancel');
+        armed.close();
+      }
       if (HTMLAnchorElement.prototype.click === interceptClick) HTMLAnchorElement.prototype.click = originalClick;
       if (window.open === interceptOpen) window.open = originalOpen;
       if (URL.createObjectURL === interceptCreate) URL.createObjectURL = originalCreate;
@@ -93,7 +155,7 @@ export async function readGeneratedDownload(token: string, title: string): Promi
       if (root.getAttribute('data-llm-export-reading-download') === token) root.removeAttribute('data-llm-export-reading-download');
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     }
-    const maxBytes = 25 * 1024 * 1024;
+    if ('captured' in download) return download.captured;
     let bytes: Uint8Array;
     let mime: string;
     if (download.blob) {

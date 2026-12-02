@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LLM Chat Exporter",
-  "version": "0.10.15",
+  "version": "0.10.16",
   "description": "ChatGPT, Claude, Gemini, Grok, Perplexity, Surf 대화를 JSONL로 저장",
 
   "icons": {
@@ -42,6 +42,14 @@
       "all_frames": true,
       "match_origin_as_fallback": true,
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://*.scf.usercontent.goog/*"],
+      "js": ["dist/gemini-pdf-frame.js"],
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "world": "MAIN",
+      "run_at": "document_start"
     }
   ],
 

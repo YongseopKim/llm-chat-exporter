@@ -31,7 +31,8 @@ import { readGeneratedFile } from './generated-files';
 /** Marks the placeholder left where an interactive visual stood; its value names the visual */
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
 const PDF_ATTRIBUTE = 'data-export-gemini-pdf';
-const PDF_PREVIEW = 'generated-file generated-pdf-preview';
+const PDF_CARD_CONTENT = 'generated-pdf-preview, .file-name-lr[title$=".pdf" i]';
+const PREVIEW_CLOSE = 'button[aria-label="닫기"], button[aria-label="Close"]';
 /** Screen reader labels and thinking, which a message's export leaves out */
 const PAGE_UI = '.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts';
 
@@ -47,7 +48,17 @@ const visualUnavailable = (title: string) => `[Visualization unavailable: ${titl
  */
 function visualHosts(root: Element): Element[] {
   return Array.from(root.querySelectorAll('mini-app, immersive-entry-chip'))
-    .filter(host => host.localName === 'mini-app' || host.querySelector('web-preview iframe'));
+    .filter(host => host.localName === 'mini-app' || host.querySelector('web-preview iframe') || canvasOpenButton(host));
+}
+
+function canvasOpenButton(host: Element): HTMLButtonElement | null {
+  const card = host.querySelector('gem-processing-card.completed');
+  return card?.querySelector('[data-mat-icon-name="code_blocks"]')
+    ? card.querySelector('.open-button button:not(:disabled)') : null;
+}
+
+function pdfCards(root: Element): Element[] {
+  return Array.from(root.querySelectorAll('generated-file')).filter(card => card.querySelector(PDF_CARD_CONTENT));
 }
 
 /** How a visual's frame is asked: for how long, how often, and when a silent one is loaded again */
@@ -190,7 +201,7 @@ export class GeminiParser extends BaseParser {
 
   /** The element holding each visual a marker stands for, by the marker's value */
   private readonly visualHosts = new Map<string, Element | null>();
-  private readonly pdfPreviews = new Map<string, { title: string; preview: Element }>();
+  private readonly pdfPreviews = new Map<string, { title: string; card: Element }>();
 
   constructor() {
     super('gemini');
@@ -223,27 +234,27 @@ export class GeminiParser extends BaseParser {
       const marker = copy.ownerDocument.createElement('p');
       marker.setAttribute('data-export-placeholder', '');
       marker.setAttribute(VISUAL_ATTRIBUTE, id);
-      marker.textContent = visualUnavailable(host.querySelector('inline-preview .title')?.textContent?.trim() ?? '');
+      marker.textContent = visualUnavailable(host.querySelector('inline-preview .title, .card-title')?.textContent?.trim() ?? '');
       host.replaceWith(marker);
     });
   }
 
   private replacePdfPreviews(copy: HTMLElement, live: HTMLElement): void {
-    const previews = Array.from(live.querySelectorAll(PDF_PREVIEW));
-    copy.querySelectorAll(PDF_PREVIEW).forEach((preview, index) => {
-      const original = previews[index];
+    const cards = pdfCards(live);
+    pdfCards(copy).forEach((card, index) => {
+      const original = cards[index];
       if (!original) return;
-      const name = original.querySelector('.title[title]')?.getAttribute('title')?.trim()
+      const name = original.querySelector('.title[title], .file-name-lr[title]')?.getAttribute('title')?.trim()
         || original.querySelector('iframe[title]')?.getAttribute('title')?.trim()
         || 'Gemini document';
       const title = /\.pdf$/i.test(name) ? name : `${name}.pdf`;
       const id = `pdf-${this.pdfPreviews.size + 1}`;
-      this.pdfPreviews.set(id, { title, preview: original });
+      this.pdfPreviews.set(id, { title, card: original });
       const marker = copy.ownerDocument.createElement('p');
       marker.setAttribute('data-export-placeholder', '');
       marker.setAttribute(PDF_ATTRIBUTE, id);
       marker.textContent = `[Artifact: ${title}]`;
-      preview.closest('generated-file')!.replaceWith(marker);
+      card.replaceWith(marker);
     });
   }
 
@@ -256,12 +267,19 @@ export class GeminiParser extends BaseParser {
       for (const marker of markers) {
         const file = this.pdfPreviews.get(marker.getAttribute(PDF_ATTRIBUTE) || '');
         if (!file) continue;
+        const open = file.card.querySelector<HTMLButtonElement>('.open-button button:not(:disabled)');
+        const focus = file.card.ownerDocument.activeElement as HTMLElement | null;
         try {
-          const artifact = await readPdf(file.preview, file.title);
+          open?.click();
+          const preview = await waitForDom(() => file.card.querySelector('generated-pdf-preview'));
+          const artifact = await readPdf(preview, file.title);
           (conversation.artifacts ??= []).push(artifact);
           marker.textContent = `[Artifact: ${artifact.title}]`;
         } catch (error) {
-          conversation.warnings.push(`Gemini: could not export PDF "${file.title}": ${(error as Error).message}.`);
+          conversation.warnings.push(`Gemini: could not export PDF "${file.title}": ${(error as Error).message}`);
+        } finally {
+          if (open) file.card.querySelector('generated-pdf-preview')?.querySelector<HTMLButtonElement>(PREVIEW_CLOSE)?.click();
+          if (focus?.isConnected) focus.focus({ preventScroll: true });
         }
       }
       message.contentHtml = html.body.innerHTML;
@@ -316,8 +334,15 @@ export class GeminiParser extends BaseParser {
         marker => marker.getAttribute(VISUAL_ATTRIBUTE) ?? ''
       );
       for (const id of ids) {
+        const host = this.visualHosts.get(id) ?? null;
+        const open = host && canvasOpenButton(host);
+        const focus = host?.ownerDocument.activeElement as HTMLElement | null;
         try {
-          const visual = await readVisualFrame(this.visualHosts.get(id) ?? null, {
+          if (open) {
+            open.click();
+            await waitForDom(() => contentFrame(host).origin || null);
+          }
+          const visual = await readVisualFrame(host, {
             timeoutMs: this.visualTimeoutMs, reloadAfterMs: this.visualReloadAfterMs, retryMs: this.visualRetryMs,
           });
           const stem = visual.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'visualization';
@@ -336,6 +361,11 @@ export class GeminiParser extends BaseParser {
           conversation.warnings.push(
             `Gemini: a visualization in message ${index + 1} could not be exported: ${(error as Error).message}.`
           );
+        } finally {
+          if (open) {
+            host?.querySelector('inline-preview')?.querySelector<HTMLButtonElement>(PREVIEW_CLOSE)?.click();
+            if (focus?.isConnected) focus.focus({ preventScroll: true });
+          }
         }
       }
     }

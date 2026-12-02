@@ -1,6 +1,38 @@
+interface DocTabAction {
+  expanded?: boolean;
+  select?: number;
+  tabTitle?: string;
+}
+
+interface DocTabs {
+  expanded: boolean;
+  selected: number;
+  labels: string[];
+}
+
 /** Serialized by chrome.scripting: this function must be self-contained. */
-export function readClaudeDocFrame(artifactId: string, title: string): string | null {
+export function readClaudeDocFrame(artifactId: string, title: string): string | null;
+export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | null;
+export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | null {
   const artifactOrigin = `https://${artifactId}.frame.claudeusercontent.com`;
+  if (action && document.location.origin === artifactOrigin) {
+    const toggle = document.querySelector<HTMLButtonElement>('[role="toolbar"][aria-label="Document actions"] button[aria-label="Tabs"][aria-expanded]');
+    if (toggle) {
+      const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
+      if (action.expanded !== undefined && expanded() !== action.expanded) toggle.click();
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Tabs"] [role="treeitem"][aria-label]'));
+      const choices = rows.flatMap(row => {
+        const label = row.getAttribute('aria-label')?.trim();
+        const button = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).find(candidate =>
+          candidate.closest('[role="treeitem"]') === row && candidate.textContent?.trim() === label);
+        return button && label ? [{ row, button, label }] : [];
+      });
+      const selected = () => choices.findIndex(({ row }) => row.getAttribute('aria-selected') === 'true'
+        || row.classList.contains('bg-fill-ghost-selected') || row.tabIndex === 0);
+      if (action.select !== undefined && action.select !== selected()) choices[action.select]?.button.click();
+      return { expanded: expanded(), selected: selected(), labels: choices.map(({ label }) => label) };
+    }
+  }
   const belongsToArtifact = document.location.origin === artifactOrigin
     || Array.from(document.location.ancestorOrigins || []).includes(artifactOrigin);
   // Runtime dashboards can render in a nested opaque-origin frame and can
@@ -80,8 +112,8 @@ export function readClaudeDocFrame(artifactId: string, title: string): string | 
     .filter(body => {
       // Claude Docs can truncate or retain an old accessible label while its
       // first heading still carries the complete current document title.
-      const matchesTitle = body.getAttribute('aria-label') === title
-        || body.querySelector('h1')?.textContent?.trim() === title;
+      const matchesTitle = action?.tabTitle ? body.getAttribute('aria-label')?.trim() === action.tabTitle
+        : body.getAttribute('aria-label') === title || body.querySelector('h1')?.textContent?.trim() === title;
       return matchesTitle && body.textContent?.trim();
     });
   if (bodies.length !== 1) return null;
@@ -135,20 +167,57 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(artifactId) || !title.trim()) {
     throw new Error('Claude: invalid document frame request.');
   }
-  const deadline = Date.now() + 10000;
-  let previousDashboard: string | undefined;
-  do {
+  const read = async (action: DocTabAction = {}) => {
     const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true }, func: readClaudeDocFrame, args: [artifactId, title],
+      target: { tabId, allFrames: true }, func: readClaudeDocFrame, args: [artifactId, title, action],
     });
     const bodies = results.flatMap(({ result }) => typeof result === 'string' && result.trim() ? [result] : []);
-    if (bodies.length === 1) {
-      const body = bodies[0];
-      if (!/^<!doctype html>/i.test(body) || body === previousDashboard) return body;
-      previousDashboard = body;
-    } else previousDashboard = undefined;
+    const tabs = results.map(({ result }) => result).find((result): result is DocTabs =>
+      !!result && typeof result === 'object' && Array.isArray(result.labels));
     if (bodies.length > 1) throw new Error('Claude: multiple matching document editors are open.');
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } while (Date.now() < deadline);
-  throw new Error(`Claude: could not read the Claude Docs document "${title}". Open its document panel and export again.`);
+    return { body: bodies[0], tabs };
+  };
+  const waitForView = async <T>(inspect: () => Promise<T | undefined>, description: string): Promise<T> => {
+    const deadline = Date.now() + 10000;
+    do {
+      const found = await inspect();
+      if (found !== undefined) return found;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    throw new Error(`Claude: could not read ${description}. Open its document panel and export again.`);
+  };
+  let previousDashboard: string | undefined;
+  const initial = await waitForView(async () => {
+    const view = await read();
+    if (view.tabs) return view;
+    const dashboard = view.body && /^<!doctype html>/i.test(view.body);
+    if (view.body && (!dashboard || view.body === previousDashboard)) return view;
+    previousDashboard = dashboard ? view.body : undefined;
+  }, `the Claude Docs document "${title}"`);
+  if (!initial.tabs) return initial.body;
+
+  const wasExpanded = initial.tabs.expanded;
+  let selected = initial.tabs.selected;
+  try {
+    const tabs = await waitForView(async () => {
+      const { tabs } = await read({ expanded: true });
+      return tabs?.labels.length && tabs.selected >= 0 ? tabs : undefined;
+    }, `the tabs of "${title}"`);
+    selected = tabs.selected;
+    if (tabs.labels.length === 1 && initial.body) return initial.body;
+
+    const parts: string[] = [];
+    for (const [index, label] of tabs.labels.entries()) {
+      const body = index === selected && initial.body ? initial.body : await waitForView(async () => {
+        const view = await read({ select: index, tabTitle: label });
+        return view.tabs?.selected === index ? view.body : undefined;
+      }, `tab "${label}" of "${title}"`);
+      const safeLabel = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      parts.push(tabs.labels.length === 1 ? body : `<section><h2>${safeLabel}</h2>${body}</section>`);
+    }
+    return parts.join('\n');
+  } finally {
+    if (selected >= 0) await read({ select: selected });
+    if (!wasExpanded) await read({ expanded: false });
+  }
 }
