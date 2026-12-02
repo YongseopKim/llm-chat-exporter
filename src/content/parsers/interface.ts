@@ -119,6 +119,9 @@ export interface ParsedMessage {
    */
   contentMarkdown?: string;
 
+  /** Additional prompt text to append exactly as supplied, including whitespace. */
+  verbatimSuffix?: string;
+
   /**
    * ISO 8601 timestamp if the platform exposes one
    * If not available, serializer will add export time

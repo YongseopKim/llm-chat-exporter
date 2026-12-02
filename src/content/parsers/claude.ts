@@ -149,6 +149,8 @@ interface ProjectFile {
 
 interface ApiFile {
   file_name?: string;
+  file_type?: string;
+  extracted_content?: string;
 }
 
 interface ApiMessage {
@@ -361,14 +363,20 @@ function presentedProjectFile(call: ApiBlock, result: ApiBlock | undefined): Pro
   }
 }
 
-function userMarkdown(message: ApiMessage): string {
+function userMarkdown(message: ApiMessage, warnings: string[]): string {
   const parts = (message.content ?? [])
     .filter((block) => block.type === 'text')
     .map((block) => (block.text ?? '').trim());
 
-  // Only the file's name: see "Attachment-Only Messages Export As A
-  // Placeholder" in CLAUDE.md
-  for (const file of [...(message.attachments ?? []), ...(message.files ?? [])]) {
+  for (const file of message.attachments ?? []) {
+    parts.push(`[File: ${file.file_name || 'Pasted text'}]`);
+    // Claude represents a pasted prompt as an unnamed text attachment.
+    if (file.file_name === '' && file.file_type === 'txt') {
+      if (typeof file.extracted_content === 'string' && file.extracted_content.length) parts.push(file.extracted_content);
+      else warnings.push('Claude: the conversation did not return the body of a pasted prompt.');
+    }
+  }
+  for (const file of message.files ?? []) {
     parts.push(`[File: ${file.file_name || 'Pasted text'}]`);
   }
 
@@ -484,15 +492,16 @@ export class ClaudeParser implements ChatParser {
     const citedNothing = await fillPageCitations(branch);
     const visualizations = await readClaudeVisualizations(branch.flatMap(message => message.sender === 'assistant'
       ? (message.content ?? []).filter(block => block.type === 'tool_use') : []));
+    const pasteWarnings: string[] = [];
     const messages: ParsedMessage[] = branch.map((message) => ({
       role: message.sender === 'human' ? 'user' : 'assistant',
       contentMarkdown:
         message.sender === 'human'
-          ? userMarkdown(message)
+          ? userMarkdown(message, pasteWarnings)
           : assistantMarkdown(message, artifacts, projectFiles, visualizations.markers),
       timestamp: message.created_at,
     }));
-    const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings];
+    const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings, ...pasteWarnings];
     // Measured 2026-11-30: answers that used WebSearch/WebFetch came back with
     // citations [] in every text block while the page showed their source
     // chips (the page now loads conversations over an RPC). What the page

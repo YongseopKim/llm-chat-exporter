@@ -20,13 +20,14 @@
 import { BaseParser } from './base-parser';
 import { mergeTurnOrder } from './message-order';
 import { readCitationSources, writeCitationSources, CitationStructureError, type CitationSource } from './chatgpt-citations';
-import type { ScrollOptions } from '../scroller';
+import { waitForStable, type ScrollOptions } from '../scroller';
 import type { ProjectInfo, Conversation, ArtifactData } from './interface';
 import type { RichSources } from '../../chatgpt-rich-sources';
 import { inlineImages } from '../converter';
 import { waitForDom } from './dom-wait';
 import { DIL_SELECTOR, normalizeDil, captureDilHtml } from './chatgpt-dil';
 import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename, type GeneratedFile } from './generated-files';
+import { pastedPromptCards, readPastedPrompt } from './chatgpt-pasted-prompt';
 
 /**
  * Matches ChatGPT project chat URLs. The trailing name slug is optional —
@@ -46,6 +47,13 @@ const TURN_TEST_ID_PATTERN = /^conversation-turn-(\d+)$/;
 /** The container of a prompt the page shows as typed (see extractBodyHtml) */
 const TYPED_PROMPT_SELECTOR = '.whitespace-pre-wrap';
 const VIRTUAL_TURN_SELECTOR = '[data-virtualized-turn]';
+
+interface PastedPrompt {
+  title: string;
+  attempts: number;
+  text?: string;
+  warning?: string;
+}
 
 function isUndrawnRichAnswer(rich: Element): boolean {
   return !rich.firstElementChild && !rich.textContent?.trim();
@@ -67,6 +75,8 @@ export class ChatGPTParser extends BaseParser {
    * scrolling cannot recover the turns that disappeared again.
    */
   private readonly collected = new Map<string, HTMLElement>();
+  private readonly snapshotKeys = new WeakMap<HTMLElement, string>();
+  private readonly pastedPrompts = new Map<string, Map<number, PastedPrompt>>();
 
   private conversationRoot?: HTMLElement;
   private exportUrl?: string;
@@ -154,6 +164,15 @@ export class ChatGPTParser extends BaseParser {
       if (this.undrawn.has(node)) {
         conversation.warnings.push(`Message ${index + 1} (assistant): ChatGPT did not draw this answer while it was read; its text is missing from this export.`);
       }
+      const key = this.snapshotKeys.get(node) ?? this.getTurnKey(node);
+      const prompts = key === null ? undefined : this.pastedPrompts.get(key);
+      if (!prompts) return;
+      const bodies: string[] = [];
+      for (const [, prompt] of [...prompts].sort(([a], [b]) => a - b)) {
+        if (prompt.text !== undefined) bodies.push(prompt.text);
+        else if (prompt.warning) conversation.warnings.push(prompt.warning);
+      }
+      if (bodies.length) conversation.messages[index].verbatimSuffix = bodies.join('\n\n');
     });
     conversation.artifacts = [...this.renderedAnswers.values(), ...this.fileArtifacts.values()];
     return conversation;
@@ -198,6 +217,7 @@ export class ChatGPTParser extends BaseParser {
     this.exportUrl = window.location.href;
     this.conversationRoot = this.getConversationRoot();
     this.collected.clear();
+    this.pastedPrompts.clear();
     this.renderedAnswers.clear();
     this.renderedSignatures.clear();
     this.snapshotLengths.clear();
@@ -404,6 +424,8 @@ export class ChatGPTParser extends BaseParser {
   private async snapshotMountedMessages(): Promise<void> {
     const keys: string[] = [];
     const live = this.getLiveMessageNodes();
+    const pasted = live.flatMap(node => this.extractRole(node) === 'user'
+      ? pastedPromptCards(this.attachmentScope(node)).map(card => ({ key: this.getTurnKey(node), card })) : []);
     const researchByNode = new Map<HTMLElement, string[]>();
     const frames = Array.from(this.getConversationRoot().querySelectorAll<HTMLIFrameElement>('iframe[title="심층 리서치"], iframe[title="Deep research"], iframe[title="Deep Research"]'));
     const pending = frames.filter(frame => !this.researchReports.has(frame.src));
@@ -567,10 +589,35 @@ export class ChatGPTParser extends BaseParser {
       if (previous) this.undrawn.delete(previous);
       if (richAnswers.some(isUndrawnRichAnswer)) this.undrawn.add(snapshot);
       this.collected.set(key, snapshot);
+      this.snapshotKeys.set(snapshot, key);
       this.snapshotLengths.set(key, length);
     }
 
     this.order = mergeTurnOrder(this.order, keys);
+    // The viewer can resize the conversation and unmount messages. Clone the
+    // whole window before opening it, then put the scroll walk back in place.
+    const root = this.getConversationRoot();
+    for (const { key, card } of pasted) {
+      if (key === null) continue;
+      const prompts = this.pastedPrompts.get(key) ?? new Map<number, PastedPrompt>();
+      this.pastedPrompts.set(key, prompts);
+      const previous = prompts.get(card.index);
+      const prompt = previous?.title === card.title ? previous : { title: card.title, attempts: 0 };
+      prompts.set(card.index, prompt);
+      if (prompt.text !== undefined || prompt.attempts >= 2) continue;
+      const top = root.scrollTop;
+      if (card.button.isConnected) prompt.attempts += 1;
+      try {
+        prompt.text = await readPastedPrompt(card);
+      } catch (error) {
+        prompt.warning = `ChatGPT: could not read pasted prompt "${card.title}": ${(error as Error).message}`;
+      } finally {
+        if (root.isConnected && root.scrollTop !== top) {
+          root.scrollTop = top;
+          await waitForStable(root, 50, 250, this.getMessageSelector());
+        }
+      }
+    }
   }
 
   /** Characters a reader sees in a turn, leaving out screen reader labels. */
@@ -648,11 +695,8 @@ export class ChatGPTParser extends BaseParser {
   /**
    * Extract content, adding attached files and falling back to images
    *
-   * A user turn whose prompt was long enough to become an attachment holds
-   * nothing the content selectors match — measured on 2026-09-06, such a turn
-   * had a textContent of 23 characters that was just the file name, and all
-   * five user turns in that conversation exported as content: "". The file
-   * tile is listed ahead of the body, which is where the page shows it.
+   * File tiles are listed ahead of the body, where the page shows them.
+   * A prompt moved into a pasted file is read from its separate viewer.
    *
    * Image-generation turns contain no .markdown element either. In that case
    * the generated <img> elements are the message content.

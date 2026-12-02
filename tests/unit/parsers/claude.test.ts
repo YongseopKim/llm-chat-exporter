@@ -737,7 +737,7 @@ describe('ClaudeParser', () => {
       );
     });
 
-    it('names files attached to a user turn instead of copying their text', async () => {
+    it('keeps the full Claude paste and names ordinary files attached to the same turn', async () => {
       mockFetch({
         [conversationPath]: {
           status: 200,
@@ -749,7 +749,7 @@ describe('ClaudeParser', () => {
                 content: [text('Summarize these')],
                 attachments: [
                   { file_name: 'notes.md', file_type: 'text/markdown', extracted_content: 'secret body' },
-                  { file_name: '', file_type: 'txt', extracted_content: 'pasted body' },
+                  { file_name: '', file_type: 'txt', extracted_content: '  ## pasted body\r\n\r\nend\n' },
                 ],
                 files: [{ file_name: 'chart.png', file_kind: 'image' }],
               }),
@@ -758,11 +758,12 @@ describe('ClaudeParser', () => {
         },
       });
 
-      const { messages } = await parser.readConversation();
+      const { messages, warnings } = await parser.readConversation();
 
       expect(messages[0].contentMarkdown).toBe(
-        'Summarize these\n\n[File: notes.md]\n\n[File: Pasted text]\n\n[File: chart.png]'
+        'Summarize these\n\n[File: notes.md]\n\n[File: Pasted text]\n\n  ## pasted body\r\n\r\nend\n\n\n[File: chart.png]'
       );
+      expect(warnings).toEqual([]);
     });
 
     it('keeps an unavailable visualization marker at its original position and warns', async () => {

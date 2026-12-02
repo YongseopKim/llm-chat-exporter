@@ -418,10 +418,8 @@ export abstract class BaseParser implements ChatParser {
   /**
    * Build the marker that stands in for a file attached to a message
    *
-   * A prompt pasted at length is turned into an attachment, and the file's
-   * text is not in the DOM - ChatGPT shows only a name and a download button.
-   * The export therefore records that a file was sent and what it was
-   * called, rather than dropping the turn.
+   * The marker records the name displayed by the file tile, including on
+   * turns whose only content is an attachment.
    *
    * @protected
    * @param label - The attachment's name as the page presents it

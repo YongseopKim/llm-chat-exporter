@@ -43,9 +43,10 @@ export async function buildJsonl(
   // Lines 2-N: Messages
   const messageLines = await Promise.all(
     parsedMessages.map(async (pm) => {
+      const body = pm.contentMarkdown ?? htmlToMarkdown(await inlineImages(pm.contentHtml ?? '', images));
       const message: ExportedMessage = {
         role: pm.role,
-        content: pm.contentMarkdown ?? htmlToMarkdown(await inlineImages(pm.contentHtml ?? '', images)),
+        content: pm.verbatimSuffix === undefined ? body : [body, pm.verbatimSuffix].filter(Boolean).join('\n\n'),
         timestamp: pm.timestamp || new Date().toISOString()
       };
       return JSON.stringify(message);

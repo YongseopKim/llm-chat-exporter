@@ -8,9 +8,8 @@
  * textContent of 23 characters that is just the file name. All five user
  * turns in that conversation exported as content: "".
  *
- * The file's text is not in the DOM at all (only a download button), so the
- * export records that an attachment was sent and names it. See the
- * "Attachment-only messages export as a placeholder" decision in CLAUDE.md.
+ * These older tiles expose the filename. Current pasted prompt cards also
+ * expose a viewer, covered by the extension test in export-flow.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';

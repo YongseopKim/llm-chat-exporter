@@ -352,15 +352,13 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 
 **Do not "fix" this**: seeing `content: ""` in a JSONL is expected and does not by itself indicate a parsing bug.
 
-### Attachment-Only Messages Export As A Placeholder (2026-09-06)
-**Decision**: A message whose body is an attached file exports as `[File: <name>]`. The file's text is not recovered.
-**Rationale**:
-- Both ChatGPT and Claude turn a pasted prompt that is long enough into an attachment, and neither puts the file's text in the DOM. Measured 2026-09-06: a ChatGPT turn's whole `textContent` was 23 characters (`나의 말:붙여넣은 마크다운(1).md파일 `), with the content behind a download button; Claude's thumbnail held a 306-character preview ending in `pasted`.
-- Reading the real text would mean downloading the file or opening a modal, which is outside what DOM parsing can promise.
-- Emitting the truncated preview instead would read as the message body and misrepresent the conversation. Naming the attachment is the honest record.
-- ChatGPT: the name comes from the file tile's `aria-label`, located through `content.attachment` in `config/selectors.json`. Claude: from the API's `file_name` (`Pasted text` when empty). The Claude API does carry the file's text (`extracted_content`), but it is still not exported, to keep one rule across platforms.
+### Pasted Prompts And File Attachments
 
-**Do not "fix" this**: seeing `[File: ...]` where a long prompt used to be is the expected, complete output - not a parser failure and not something to keep investigating.
+File attachments keep `[File: <name>]` in the message. When the service turned a pasted prompt into a file, also keep its full text in that user message, including whitespace. Use a warning when the pasted text cannot be read.
+
+ChatGPT renders only the paste's file card in the conversation. In the file viewer, the associated `data-tab-id` identifies a `chatgpt-file:local-chatgpt:` file by user turn, file position and title. The viewer's `.whitespace-pre-wrap.select-text` was a single text node. On 2026-12-03 both such nodes in `커리어 설계` had the same SHA-256 as their native TXT downloads. Capture each from its visible card while the turn is mounted.
+
+Claude returns the pasted prompt in `attachments[].extracted_content` on the conversation response. The three pasted prompts measured on 2026-12-03 had `file_name: ""` and `file_type: "txt"`. The file thumbnails in the conversation show only the beginning of the text.
 
 ### Claude Exports From The Conversation API (2026-09-24)
 **Decision**: `ClaudeParser` reads `GET /api/organizations/<org>/chat_conversations/<id>?tree=True&rendering_mode=messages&render_all_tools=true` instead of parsing the DOM. The org comes from the `lastActiveOrg` cookie, else from `/api/organizations`.

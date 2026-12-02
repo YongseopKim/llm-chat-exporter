@@ -793,6 +793,74 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
+  it('keeps each ChatGPT pasted file in its own user message through the loaded extension', async () => {
+    const url = 'https://chatgpt.com/c/e2e-pasted-file';
+    const title = '붙여넣은 텍스트(1)(5).txt';
+    const first = '  ## 문자 그대로\r\n\r\n<script>literal</script> & [a]\r\n  \r\n';
+    const second = '\nSecond prompt\n\n';
+    const card = (name: string) => `<span><button class="peer/resource-card" aria-busy="false" aria-label="${name}"></button></span>`;
+    const prompt = (turn: string, body: string, cards: string) => `
+      <div data-turn-key="${turn}">
+        <div class="group/user-message">
+          <div>${cards}</div>
+          <div data-content-search-unit-key="${turn}:0:user">${body}</div>
+        </div>
+        <div data-content-search-unit-key="${turn}:1:assistant">
+          <div data-markdown-text-style="assistant-message"><p>Reply to ${turn}</p></div>
+        </div>
+      </div>`;
+    const fixture = `<!doctype html><html><head><meta charset="utf-8"><title>Pasted prompts</title></head><body>
+      <main>${prompt('first', '', card('ordinary.txt') + card(title))}
+        ${prompt('second', '<div class="whitespace-pre-wrap">Typed follow-up</div>', card(title))}</main>
+      <div id="viewer"></div>
+      <script>
+        const title = ${JSON.stringify(title)};
+        window.openedFiles = [];
+        document.querySelectorAll('main button').forEach(button => button.addEventListener('click', () => {
+          const turn = button.closest('[data-turn-key]').getAttribute('data-turn-key');
+          const name = button.getAttribute('aria-label');
+          const index = Array.from(button.closest('[class~="group/user-message"]').querySelectorAll('button')).indexOf(button);
+          window.openedFiles.push([turn, name]);
+          setTimeout(() => {
+            const panel = document.createElement('div');
+            panel.setAttribute('role', 'tabpanel');
+            panel.setAttribute('data-app-shell-tab-panel-controller', 'right');
+            panel.setAttribute('aria-label', title);
+            panel.setAttribute('data-tab-id', 'chatgpt-file:local-chatgpt:session:user:' + turn + ':' + index + ':' + name);
+            panel.innerHTML = '<section><header><button aria-label="뷰어 닫기">Close</button></header><div class="whitespace-pre-wrap select-text"></div></section>';
+            panel.querySelector('button').onclick = () => panel.remove();
+            document.querySelector('#viewer').replaceChildren(panel);
+            panel.querySelector('div').textContent = turn === 'first' ? ${JSON.stringify(first).replace(/</g, '\\u003c')} : ${JSON.stringify(second)};
+          }, 25);
+        }));
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.isNavigationRequest() && request.url() === url) {
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: fixture });
+      } else {
+        void request.abort();
+      }
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const [meta, ...messages] = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(messages[0].content).toBe(`[File: ordinary.txt]\n\n[File: ${title}]\n\n${first}`);
+      expect(messages[2].content).toBe(`[File: ${title}]\n\nTyped follow-up\n\n${second}`);
+      expect(meta.warnings).toBeUndefined();
+      expect(await page.evaluate(() => ({
+        opened: (window as Window & { openedFiles?: string[][] }).openedFiles,
+        openPanels: document.querySelectorAll('[role="tabpanel"]').length,
+      }))).toEqual({ opened: [['first', title], ['second', title]], openPanels: 0 });
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   it.each([
     ['https://chatgpt.com/c/e2e-reverse-sources', getReverseChatGptHtml, 'chatgpt'],
     ['https://grok.com/c/e2e-virtualized-sources', getVirtualizedGrokHtml, 'grok'],
