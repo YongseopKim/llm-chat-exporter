@@ -22,7 +22,7 @@ declare const __LLM_CHAT_EXPORTER_BUILD_ID__: string;
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type !== 'READ_GENERATED_DOWNLOAD') return false;
   if (!sender.tab?.id || !sender.tab.url || !sender.url || sender.frameId !== 0
-      || !['https://chatgpt.com', 'https://claude.ai'].includes(new URL(sender.url).origin)
+      || !['https://chatgpt.com', 'https://claude.ai', 'https://grok.com', 'https://gemini.google.com'].includes(new URL(sender.url).origin)
       || new URL(sender.url).origin !== new URL(sender.tab.url).origin
       || new URL(sender.url).pathname !== new URL(sender.tab.url).pathname
       || typeof message.token !== 'string' || typeof message.title !== 'string') {

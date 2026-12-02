@@ -56,6 +56,53 @@ const CONVERSATION_PATH = /^\/chat\/([^/?#]+)/;
 /** Cookie in which claude.ai records the organization the page is using */
 const ACTIVE_ORG_COOKIE = 'lastActiveOrg';
 
+const DOC_CARD = '[data-testid="frame-card-open"]';
+const DOC_PANEL = '[role="region"][aria-label^="Artifact panel:"]';
+const ACTIVITY_PANEL = '[data-testid="activity-panel"]';
+const ACTIVITY_TOGGLE = 'button[data-chorus-callout="activity-panel"]';
+const ACTIVITY_DOC_CARD = `${ACTIVITY_PANEL} [data-tab-section] button[data-opens-artifact]:has([data-artifact-mark="document"])`;
+
+function docFrameId(address: string | null | undefined): string | undefined {
+  if (!address) return undefined;
+  try {
+    const url = new URL(address, document.location.origin);
+    return url.origin === document.location.origin
+      ? url.pathname.match(/^\/code\/artifact\/([0-9a-f-]+)$/i)?.[1]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function artifactCardTitle(card: Element): string | undefined {
+  return card.getAttribute('aria-label')?.replace(/^View /, '').trim()
+    || card.querySelector(':scope > span.truncate')?.textContent?.trim();
+}
+
+/** The activity list keeps documents whose chat cards have scrolled out of the DOM. */
+async function openArtifactCard(card: HTMLElement): Promise<void> {
+  const activity = card.closest(ACTIVITY_PANEL);
+  if (!activity?.hasAttribute('inert')) {
+    card.click();
+    return;
+  }
+  const doc = card.ownerDocument;
+  const toggle = doc.querySelector<HTMLButtonElement>(ACTIVITY_TOGGLE);
+  if (!toggle || toggle.getAttribute('aria-pressed') !== 'false') {
+    throw new Error('the activity panel is unavailable');
+  }
+  const id = docFrameId(card.getAttribute('data-opens-artifact'));
+  toggle.click();
+  try {
+    const mounted = await waitForDom(() => Array.from(doc.querySelectorAll<HTMLElement>(ACTIVITY_DOC_CARD))
+      .find(candidate => !candidate.closest('[inert]') && docFrameId(candidate.getAttribute('data-opens-artifact')) === id) ?? null
+    ).catch(() => { throw new Error('the document did not appear in the activity panel'); });
+    mounted.click();
+  } finally {
+    if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+  }
+}
+
 /** The query the web app uses: every branch, with content split into blocks */
 const CONVERSATION_QUERY = 'tree=True&rendering_mode=messages&render_all_tools=true';
 
@@ -484,6 +531,35 @@ export class ClaudeParser implements ChatParser {
       warnings.push('Claude: the dashboard was exported as a static HTML snapshot of its current view.');
     }
 
+    // Claude Docs can show the same document card again in a comment reply.
+    // The card URL identifies it even if two different documents share a title.
+    const docs: ArtifactData[] = [];
+    const seenDocs = new Set<string>();
+    const docCards = () => [
+      ...document.querySelectorAll<HTMLElement>(`${DOC_CARD}[data-opens-artifact]`),
+      ...document.querySelectorAll<HTMLElement>(ACTIVITY_DOC_CARD),
+    ];
+    for (const original of docCards()) {
+      const id = docFrameId(original.getAttribute('data-opens-artifact'));
+      if (!id || seenDocs.has(id)) continue;
+      seenDocs.add(id);
+      try {
+        // Switching panels can remount the remaining cards.
+        const card = original.isConnected ? original : docCards().find(candidate =>
+          docFrameId(candidate.getAttribute('data-opens-artifact')) === id);
+        if (!card) throw new Error('the document card is unavailable');
+        const documentArtifact = await this.readRenderedDocument(undefined, card);
+        if (!documentArtifact) throw new Error('the document was empty');
+        docs.push(documentArtifact);
+        warnings.push(documentArtifact.title.endsWith('.html')
+          ? `Claude: "${documentArtifact.title}" was exported as a static HTML snapshot of its current view.`
+          : `Claude: "${documentArtifact.title}" was exported as rendered Markdown.`);
+      } catch (error) {
+        const title = artifactCardTitle(original) || id;
+        warnings.push(`Claude: could not export document "${title}": ${(error as Error).message}`);
+      }
+    }
+
     const uploaded = new Set(branch.filter(message => message.sender === 'human')
       .flatMap(message => [...(message.files || []), ...(message.attachments || [])])
       .map(file => file.file_name));
@@ -515,6 +591,7 @@ export class ClaudeParser implements ChatParser {
       artifacts: [
         ...visualizations.artifacts,
         ...generated,
+        ...docs,
         ...(artifact ? [artifact] : []),
         ...(dashboard && dashboard !== artifact ? [dashboard] : []),
         ...(await this.readProjectFiles(org, conversation.project_uuid, projectFiles, warnings)),
@@ -560,15 +637,17 @@ export class ClaudeParser implements ChatParser {
   }
 
   /** Read missing document content or sources; keep API message and code text. */
-  private async readRenderedDocument(existing?: ArtifactData, requestedFile?: HTMLButtonElement, skipDownload = false): Promise<ArtifactData | null> {
-    const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="artifact-card-open"], [data-testid="frame-card-open"], [data-sheet-kind="markdown"] [data-testid="file-card-open"]'));
-    const cardTitle = (card: Element) => card.getAttribute('aria-label')?.replace(/^View /, '').trim();
-    if (requestedFile && !cards.includes(requestedFile)) cards.push(requestedFile);
-    const card = requestedFile || (existing ? cards.find(candidate => cardTitle(candidate) === existing.title) : cards[cards.length - 1]);
+  private async readRenderedDocument(existing?: ArtifactData, requestedCard?: HTMLElement, skipDownload = false): Promise<ArtifactData | null> {
+    const cards = Array.from(document.querySelectorAll<HTMLButtonElement>(`[data-testid="artifact-card-open"], ${DOC_CARD}, [data-sheet-kind="markdown"] [data-testid="file-card-open"]`));
+    const fallbackCards = cards.filter(card => !card.matches(DOC_CARD) || !docFrameId(card.getAttribute('data-opens-artifact')));
+    const card = requestedCard || (existing
+      ? fallbackCards.find(candidate => artifactCardTitle(candidate) === existing.title)
+      : fallbackCards[fallbackCards.length - 1]);
     if (!card) return null;
-    const title = cardTitle(card);
+    const title = artifactCardTitle(card);
     if (!title) throw new Error('Claude: the document card has no title.');
     const isFile = card.getAttribute('data-testid') === 'file-card-open';
+    const isDoc = card.matches(`${DOC_CARD}, ${ACTIVITY_DOC_CARD}`);
     // Generated Markdown files use a file viewer, separate from artifact panels.
     const filePanel = (): Element | null => {
       // The header and view controls can mount before the preview body. Find
@@ -583,21 +662,28 @@ export class ClaudeParser implements ChatParser {
     };
     const panelLabel = (panel: Element | null) => panel?.getAttribute('aria-label')
       || (panel?.querySelector('h2[title]') ? `Artifact panel: ${panel.querySelector('h2[title]')!.getAttribute('title')}` : null);
-    const initialPanel = document.querySelector('[role="region"][aria-label^="Artifact panel:"]') || filePanel();
+    const panelDocId = (panel: Element | null) => docFrameId(panel?.querySelector('iframe')?.getAttribute('src'));
+    const cardDocId = (candidate: Element) => docFrameId(candidate.getAttribute('data-opens-artifact'));
+    const requestedDocId = isDoc ? cardDocId(card) : undefined;
+    const activityToggle = isDoc ? document.querySelector<HTMLButtonElement>(ACTIVITY_TOGGLE) : null;
+    const initialActivity = activityToggle?.getAttribute('aria-pressed');
+    const initialPanel = document.querySelector(DOC_PANEL) || filePanel();
     const initialLabel = panelLabel(initialPanel);
+    const initialDocId = panelDocId(initialPanel);
     const initialMode = initialPanel?.querySelector('[role="radio"][aria-checked="true"]')?.getAttribute('aria-label');
     const matchingPanel = () => isFile
       ? (panelLabel(filePanel()) === `Artifact panel: ${title}` ? filePanel() : null)
-      : Array.from(document.querySelectorAll('[role="region"]'))
-        .find(panel => panel.getAttribute('aria-label') === `Artifact panel: ${title}`) || null;
+      : Array.from(document.querySelectorAll(DOC_PANEL)).find(panel =>
+        requestedDocId ? panelDocId(panel) === requestedDocId : panelLabel(panel) === `Artifact panel: ${title}`
+      ) || null;
     try {
-      if (!matchingPanel()) card.click();
+      if (!matchingPanel()) await openArtifactCard(card);
       let body: Element;
       if (isFile) {
         const panel = await waitForDom(matchingPanel, 10000).catch(() => {
-          throw new Error(`Claude: could not open the ${requestedFile ? 'generated' : 'Markdown'} file panel "${title}". Open its file card and export again.`);
+          throw new Error(`Claude: could not open the ${requestedCard ? 'generated' : 'Markdown'} file panel "${title}". Open its file card and export again.`);
         });
-        if (requestedFile) {
+        if (requestedCard) {
           const control = skipDownload ? undefined : downloadControl(panel, title);
           const links = generatedFiles(panel as HTMLElement).filter(file => file.link || (!skipDownload && file.control));
           if (control) links.unshift({ title, control });
@@ -619,10 +705,9 @@ export class ClaudeParser implements ChatParser {
           const content = matchingPanel()?.querySelector('#wiggle-file-content .standard-markdown');
           return content?.textContent?.trim() ? content : null;
         }, 10000).catch(() => { throw new Error(`Claude: could not read the Markdown file "${title}".`); });
-      } else if (card.getAttribute('data-testid') === 'frame-card-open') {
+      } else if (isDoc) {
         const frame = await waitForDom(() => matchingPanel()?.querySelector<HTMLIFrameElement>('iframe') || null, 10000);
-        const url = new URL(frame.src, document.location.origin);
-        const artifactId = url.origin === document.location.origin ? url.pathname.match(/^\/code\/artifact\/([0-9a-f-]+)$/i)?.[1] : undefined;
+        const artifactId = docFrameId(frame.src);
         if (!artifactId) throw new Error('Claude: unexpected document panel frame.');
         const response = await chrome.runtime.sendMessage({ type: 'READ_CLAUDE_DOC', artifactId, title });
         if (!response?.success || typeof response.html !== 'string' || !response.html.trim()) {
@@ -630,7 +715,7 @@ export class ClaudeParser implements ChatParser {
         }
         if (/^<!doctype html>/i.test(response.html)) {
           const dashboard = { title: `${title}.html`, version: 'rendered', content: response.html };
-          this.renderedDashboard = dashboard;
+          if (!requestedDocId) this.renderedDashboard = dashboard;
           return existing || dashboard;
         }
         body = new DOMParser().parseFromString(response.html, 'text/html').body;
@@ -655,14 +740,22 @@ export class ClaudeParser implements ChatParser {
         const close = matchingPanel()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
           || document.querySelector<HTMLButtonElement>('button[aria-label="Close artifact"]');
         close?.click();
-      } else if (panelLabel(matchingPanel()) !== initialLabel) {
-        Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="artifact-card-open"], [data-testid="frame-card-open"], [data-testid="file-card-open"]'))
-          .find(candidate => `Artifact panel: ${candidate.getAttribute('aria-label')?.replace(/^View /, '')}` === initialLabel)?.click();
+      } else if (initialDocId ? panelDocId(document.querySelector(DOC_PANEL)) !== initialDocId : panelLabel(matchingPanel()) !== initialLabel) {
+        const restoreCards = [
+          ...document.querySelectorAll<HTMLElement>(`[data-testid="artifact-card-open"], ${DOC_CARD}, [data-testid="file-card-open"]`),
+          ...document.querySelectorAll<HTMLElement>(ACTIVITY_DOC_CARD),
+        ];
+        const original = restoreCards.find(candidate => initialDocId && cardDocId(candidate) === initialDocId)
+          || restoreCards.find(candidate => (!initialDocId || !requestedDocId) && `Artifact panel: ${artifactCardTitle(candidate)}` === initialLabel);
+        if (original) await openArtifactCard(original);
       }
       if (isFile && initialMode && panelLabel(filePanel()) === initialLabel) {
         const mode = Array.from(filePanel()?.querySelectorAll<HTMLElement>('[role="radio"]') || [])
           .find(control => control.getAttribute('aria-label') === initialMode);
         mode?.click();
+      }
+      if (activityToggle?.isConnected && initialActivity && activityToggle.getAttribute('aria-pressed') !== initialActivity) {
+        activityToggle.click();
       }
     }
   }

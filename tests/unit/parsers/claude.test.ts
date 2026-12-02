@@ -505,6 +505,69 @@ describe('ClaudeParser', () => {
       expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'READ_CLAUDE_DOC', artifactId: '22222222-2222-4222-8222-222222222222', title: 'Research report' });
     });
 
+    it('reads distinct Claude Docs IDs once, even when multiple documents share a title', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+      const resume = '22222222-2222-4222-8222-222222222221';
+      const portfolio = '22222222-2222-4222-8222-222222222222';
+      const unavailable = '22222222-2222-4222-8222-222222222223';
+      const ids = [resume, unavailable, portfolio, portfolio];
+      document.body.innerHTML = ids.map(id => `<button data-testid="frame-card-open" data-opens-artifact="https://claude.ai/code/artifact/${id}" aria-label="View Report"></button>`).join('')
+        + `<div role="region" aria-label="Artifact panel: Report"><iframe src="/code/artifact/${portfolio}"></iframe></div>`;
+      const panel = document.querySelector('[role="region"]')!;
+      for (const [index, card] of Array.from(document.querySelectorAll('button')).entries()) {
+        card.addEventListener('click', () => panel.querySelector('iframe')!.setAttribute('src', `/code/artifact/${ids[index]}`));
+      }
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request) => {
+        if (request.artifactId === unavailable) return { success: false, error: 'Document inaccessible' };
+        return { success: true, html: request.artifactId === resume ? '<p>Resume body</p>' : '<p>Portfolio body</p>' };
+      });
+
+      const result = await parser.readConversation();
+
+      expect(result.artifacts.map(artifact => artifact.content)).toEqual(['Resume body', 'Portfolio body']);
+      expect(result.warnings).toContainEqual(expect.stringContaining('Document inaccessible'));
+      expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.filter(([request]) => request.type === 'READ_CLAUDE_DOC')
+        .map(([request]) => request.artifactId)).toEqual([resume, unavailable, portfolio]);
+      expect(panel.querySelector('iframe')!.getAttribute('src')).toBe(`/code/artifact/${portfolio}`);
+    });
+
+    it('finds Claude Docs in the activity panel when the conversation cards are unmounted', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+      const ids = ['22222222-2222-4222-8222-222222222221', '22222222-2222-4222-8222-222222222222'];
+      document.body.innerHTML = `<button data-chorus-callout="activity-panel" aria-pressed="false" aria-label="Activity panel"></button>
+        <aside data-testid="activity-panel" inert aria-hidden="true"><div data-tab-section>
+          ${ids.map((id, index) => `<button data-opens-artifact="/code/artifact/${id}"><span><span data-artifact-mark="document"></span></span><span class="truncate">Document ${index + 1}</span><span>Claude Docs</span></button>`).join('')}
+        </div></aside>
+        <div role="region" aria-label="Artifact panel: Document 2"><iframe src="/code/artifact/${ids[1]}"></iframe></div>`;
+      const panel = document.querySelector('[role="region"]')!;
+      const activity = document.querySelector('aside')!;
+      const trigger = document.querySelector('button')!;
+      trigger.onclick = () => {
+        const open = trigger.getAttribute('aria-pressed') === 'true';
+        trigger.setAttribute('aria-pressed', String(!open));
+        activity.toggleAttribute('inert', open);
+      };
+      for (const [index, card] of Array.from(activity.querySelectorAll('button')).entries()) {
+        card.onclick = () => {
+          if (activity.hasAttribute('inert')) return;
+          panel.setAttribute('aria-label', `Artifact panel: Document ${index + 1}`);
+          panel.querySelector('iframe')!.setAttribute('src', `/code/artifact/${ids[index]}`);
+          trigger.click();
+        };
+      }
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async request =>
+        ({ success: true, html: `<p>Body ${ids.indexOf(request.artifactId) + 1}</p>` }));
+
+      const result = await parser.readConversation();
+
+      expect(result.artifacts).toEqual([
+        { title: 'Document 1', version: 'rendered', content: 'Body 1' },
+        { title: 'Document 2', version: 'rendered', content: 'Body 2' },
+      ]);
+      expect(panel.querySelector('iframe')!.getAttribute('src')).toBe(`/code/artifact/${ids[1]}`);
+      expect(activity.hasAttribute('inert')).toBe(true);
+    });
+
     it('keeps a Dashboard frame as HTML rather than flattening its chart into Markdown', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       document.body.innerHTML = `<button data-testid="frame-card-open" aria-label="View Crypto backtest"></button>

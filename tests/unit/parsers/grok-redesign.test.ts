@@ -141,6 +141,28 @@ describe('GrokParser - redesigned conversation page', () => {
     vi.restoreAllMocks();
   });
 
+  it('exports native generated files in a regular conversation and warns for a missing download', async () => {
+    const card = (name: string) => `<div data-attachment data-state="ready" data-variant="file"><div><span>${name}</span><span>7.0 KB</span><button aria-label="${name} 열기"></button></div><span data-pdf-exclude><button aria-label="${name} 다운로드"></button></span></div>`;
+    document.body.innerHTML = page(prompt('u1', card('upload.md')) + answer('a1', null));
+    document.querySelector('[data-testid="assistant-message"]')!.insertAdjacentHTML('beforeend', card('result.md') + card('missing.md'));
+    const send = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(async (request) => {
+      const control = document.querySelector(`[data-llm-export-download="${request.token}"]`);
+      const title = control?.getAttribute('aria-label')?.replace(/ 다운로드$/, '');
+      if (title !== 'result.md') return { success: false, error: 'download not available' };
+      return { success: true, download: { title, base64: 'IyBSZXN1bHQK', mime_type: 'text/markdown', size_bytes: 9 } };
+    });
+
+    const result = await new GrokParser().readConversation();
+
+    expect(result.artifacts).toEqual([{ title: 'result.md', version: 'file', mime_type: 'text/markdown', size_bytes: 9, content: '# Result\n' }]);
+    expect(result.warnings).toEqual([expect.stringContaining('missing.md')]);
+    const answerMarkdown = htmlToMarkdown(result.messages[1].contentHtml!);
+    expect(answerMarkdown).toContain('[Artifact: result.md]');
+    expect(answerMarkdown).toContain('[Artifact: missing.md]');
+    expect(answerMarkdown).not.toContain('7.0 KB');
+    expect(send.mock.calls.map(([request]) => request.title)).toEqual(['result.md', 'missing.md']);
+  });
+
   it('exports the prompt and the answer without the page\'s labels and controls', async () => {
     document.body.innerHTML = page(prompt('u1', '세 제품을 비교해줘.') + answer('a1', null));
 

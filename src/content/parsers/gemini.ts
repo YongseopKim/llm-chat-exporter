@@ -26,9 +26,12 @@ import type { ArtifactData, Conversation } from './interface';
 import { waitForDom } from './dom-wait';
 import { reportHtml, sourceLinksHtml } from './report-html';
 import { GEMINI_VISUAL_REQUEST, inertDocument } from '../../gemini-visual';
+import { readGeneratedFile } from './generated-files';
 
 /** Marks the placeholder left where an interactive visual stood; its value names the visual */
 const VISUAL_ATTRIBUTE = 'data-export-gemini-visual';
+const PDF_ATTRIBUTE = 'data-export-gemini-pdf';
+const PDF_PREVIEW = 'generated-file generated-pdf-preview';
 /** Screen reader labels and thinking, which a message's export leaves out */
 const PAGE_UI = '.cdk-visually-hidden, .sr-only, .visually-hidden, model-thoughts';
 
@@ -141,6 +144,34 @@ function readVisualFrame(host: Element | null, timing: VisualTiming): Promise<{ 
   });
 }
 
+/** Open only this preview's export menu and read its local PDF option. */
+async function readPdf(preview: Element, title: string): Promise<ArtifactData> {
+  const trigger = preview.querySelector<HTMLButtonElement>('button[aria-haspopup][aria-controls]');
+  if (!trigger || !trigger.isConnected || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') {
+    throw new Error('its export menu is unavailable');
+  }
+  const doc = preview.ownerDocument;
+  const focus = doc.activeElement as HTMLElement | null;
+  const isOpen = () => trigger.getAttribute('aria-expanded') === 'true';
+  const menu = () => doc.getElementById(trigger.getAttribute('aria-controls') || '');
+  const wasOpen = isOpen();
+  try {
+    if (!wasOpen) trigger.click();
+    const control = await waitForDom(() => isOpen()
+      ? menu()?.querySelector<HTMLElement>('gem-menu-item[role="menuitem"][value="download_pdf"]:not([aria-disabled="true"])') ?? null
+      : null
+    ).catch(() => { throw new Error('its export menu did not show a PDF download'); });
+    return await readGeneratedFile({ title, control }, 'Gemini');
+  } finally {
+    if (!wasOpen && isOpen()) {
+      menu()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    } else if (wasOpen && !isOpen() && trigger.isConnected) {
+      trigger.click();
+    }
+    if (focus?.isConnected) focus.focus({ preventScroll: true });
+  }
+}
+
 /**
  * Gemini platform parser
  *
@@ -159,6 +190,7 @@ export class GeminiParser extends BaseParser {
 
   /** The element holding each visual a marker stands for, by the marker's value */
   private readonly visualHosts = new Map<string, Element | null>();
+  private readonly pdfPreviews = new Map<string, { title: string; preview: Element }>();
 
   constructor() {
     super('gemini');
@@ -196,6 +228,46 @@ export class GeminiParser extends BaseParser {
     });
   }
 
+  private replacePdfPreviews(copy: HTMLElement, live: HTMLElement): void {
+    const previews = Array.from(live.querySelectorAll(PDF_PREVIEW));
+    copy.querySelectorAll(PDF_PREVIEW).forEach((preview, index) => {
+      const original = previews[index];
+      if (!original) return;
+      const name = original.querySelector('.title[title]')?.getAttribute('title')?.trim()
+        || original.querySelector('iframe[title]')?.getAttribute('title')?.trim()
+        || 'Gemini document';
+      const title = /\.pdf$/i.test(name) ? name : `${name}.pdf`;
+      const id = `pdf-${this.pdfPreviews.size + 1}`;
+      this.pdfPreviews.set(id, { title, preview: original });
+      const marker = copy.ownerDocument.createElement('p');
+      marker.setAttribute('data-export-placeholder', '');
+      marker.setAttribute(PDF_ATTRIBUTE, id);
+      marker.textContent = `[Artifact: ${title}]`;
+      preview.closest('generated-file')!.replaceWith(marker);
+    });
+  }
+
+  private async exportPdfFiles(conversation: Conversation): Promise<void> {
+    if (!this.pdfPreviews.size) return;
+    for (const message of conversation.messages) {
+      const html = new DOMParser().parseFromString(message.contentHtml ?? '', 'text/html');
+      const markers = html.querySelectorAll(`[${PDF_ATTRIBUTE}]`);
+      if (!markers.length) continue;
+      for (const marker of markers) {
+        const file = this.pdfPreviews.get(marker.getAttribute(PDF_ATTRIBUTE) || '');
+        if (!file) continue;
+        try {
+          const artifact = await readPdf(file.preview, file.title);
+          (conversation.artifacts ??= []).push(artifact);
+          marker.textContent = `[Artifact: ${artifact.title}]`;
+        } catch (error) {
+          conversation.warnings.push(`Gemini: could not export PDF "${file.title}": ${(error as Error).message}.`);
+        }
+      }
+      message.contentHtml = html.body.innerHTML;
+    }
+  }
+
   /**
    * Thinking is not exported, so it is not answer text the export missed
    * (2026-12-01: 982 of an answer's 1,314 characters were thinking steps).
@@ -211,11 +283,15 @@ export class GeminiParser extends BaseParser {
     const body = role === 'assistant' ? node.querySelector<HTMLElement>('message-content .markdown') : null;
     if (body) {
       const answer = body.cloneNode(true) as HTMLElement;
+      this.replacePdfPreviews(answer, body);
       this.replaceAnswerWidgets(answer, body);
       return reportHtml(answer);
     }
     const copy = node.cloneNode(true) as HTMLElement;
-    if (role === 'assistant') this.replaceAnswerWidgets(copy, node);
+    if (role === 'assistant') {
+      this.replacePdfPreviews(copy, node);
+      this.replaceAnswerWidgets(copy, node);
+    }
     copy.querySelectorAll(PAGE_UI).forEach(ui => ui.remove());
     if (role === 'user' && copy.querySelector('.query-text-line')) {
       copy.querySelectorAll('h5').forEach(heading => {
@@ -268,7 +344,9 @@ export class GeminiParser extends BaseParser {
 
   override async readConversation(): Promise<Conversation> {
     this.visualHosts.clear();
+    this.pdfPreviews.clear();
     const conversation = await super.readConversation();
+    await this.exportPdfFiles(conversation);
     await this.exportVisuals(conversation);
     if (!document.querySelector('deep-research-confirmation-widget, deep-research-immersive-panel')) return conversation;
     const initialTitle = document.querySelector('deep-research-immersive-panel toolbar .title-text')?.textContent?.trim();

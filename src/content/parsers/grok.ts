@@ -22,6 +22,7 @@ import type { ArtifactData, Conversation } from './interface';
 import { mergeTurnOrder } from './message-order';
 import { GROK_SOURCES_TRIGGER, readGrokSources } from './grok-sources';
 import { readGrokFile } from './grok-files';
+import { readGeneratedFile } from './generated-files';
 import { keepsLineBreaks, markLineBreaks } from './line-breaks';
 import { inlineImages } from '../converter';
 
@@ -42,6 +43,27 @@ function fileCardName(card: Element): string | null {
     button.getAttribute('aria-label')!.includes(name)
   );
   return download ? name : null;
+}
+
+/** The current card pairs two real buttons, inside a wrapper with no button role. */
+const NATIVE_FILE_CARD = '[data-attachment][data-variant="file"]';
+
+function nativeFileCard(card: Element): { title: string; control?: HTMLButtonElement } | null {
+  const buttons = Array.from(card.querySelectorAll<HTMLButtonElement>('button[aria-label]'));
+  const labels = buttons.map(button => button.getAttribute('aria-label')!.trim());
+  const opening = labels.map(label => /^(?:Open (.+)|(.+) (?:열기|Open))$/i.exec(label)).find(Boolean);
+  const title = (opening?.[1] || opening?.[2] || card.querySelector('span')?.textContent)?.trim();
+  if (!title) return null;
+  const matches = buttons.filter((_button, index) => [
+    `${title} 다운로드`, `Download ${title}`, `${title} Download`,
+  ].includes(labels[index]));
+  return { title, control: matches.length === 1 ? matches[0] : undefined };
+}
+
+interface GrokAnswerFile {
+  title: string;
+  artifact?: ArtifactData;
+  error?: string;
 }
 
 /**
@@ -100,7 +122,7 @@ export class GrokParser extends BaseParser {
   private readonly collected = new Map<string, HTMLElement>();
   private readonly sources = new Map<string, string>();
   /** Names of the files each message's cards stand for */
-  private readonly files = new Map<string, string[]>();
+  private readonly files = new Map<string, GrokAnswerFile[]>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
   /** Bot page cards of each message, in page order, and their captured HTML */
   private readonly pageCards = new Map<string, string[]>();
@@ -191,13 +213,24 @@ export class GrokParser extends BaseParser {
   override async readConversation(): Promise<Conversation> {
     const conversation = await super.readConversation();
     const artifacts: ArtifactData[] = [];
-    const names = new Set(this.order.flatMap((key) => this.files.get(key) ?? []));
-    for (const name of names) {
-      try {
-        artifacts.push(await readGrokFile(name));
-      } catch (error) {
-        conversation.warnings.push(`Grok: could not read the file "${name}": ${(error as Error).message}`);
+    const project = document.location.pathname.startsWith('/project/');
+    const seenProjectFiles = new Set<string>();
+    for (const file of this.order.flatMap(key => this.files.get(key) ?? [])) {
+      if (file.artifact) {
+        artifacts.push(file.artifact);
+        continue;
       }
+      if (project) {
+        if (seenProjectFiles.has(file.title)) continue;
+        seenProjectFiles.add(file.title);
+        try {
+          artifacts.push(await readGrokFile(file.title));
+          continue;
+        } catch (error) {
+          file.error = (error as Error).message;
+        }
+      }
+      conversation.warnings.push(`Grok: could not read the file "${file.title}": ${file.error ?? 'no download control is exposed.'}`);
     }
     for (const key of this.order) {
       for (const id of this.pageCards.get(key) ?? []) {
@@ -244,7 +277,9 @@ export class GrokParser extends BaseParser {
       markLineBreaks(node, snapshot);
       if (this.extractRole(node) === 'user') markTypedPrompt(node, snapshot);
       snapshot.querySelectorAll(`.thinking-container, ${GROK_SOURCES_TRIGGER}, ${TURN_UI}`).forEach(ui => ui.remove());
-      this.files.set(key, this.replaceFileCards(snapshot));
+      if (this.extractRole(node) === 'assistant') {
+        await this.replaceFileCards(key, node, snapshot);
+      }
       await this.capturePageCards(key, node, snapshot);
       if (this.extractRole(node) === 'user') restoreTypedHeadings(snapshot);
       snapshot.insertAdjacentHTML('beforeend', this.sources.get(key)!);
@@ -263,20 +298,45 @@ export class GrokParser extends BaseParser {
    * base64, and its size and download labels read as part of the answer. The
    * file itself is exported as an `_artifact` line (see readConversation).
    *
-   * @returns The names of the files, in page order
+   * The native control is read while this turn is still mounted.
    */
-  private replaceFileCards(snapshot: HTMLElement): string[] {
-    const names: string[] = [];
-    snapshot.querySelectorAll('[role="button"][aria-label]').forEach((card) => {
-      const name = fileCardName(card);
-      if (!name) return;
+  private async replaceFileCards(key: string, live: HTMLElement, snapshot: HTMLElement): Promise<void> {
+    const old = this.files.get(key) ?? [];
+    const native = Array.from(live.querySelectorAll(NATIVE_FILE_CARD));
+    const cards = Array.from(snapshot.querySelectorAll(NATIVE_FILE_CARD));
+    const files: GrokAnswerFile[] = [];
+    const project = document.location.pathname.startsWith('/project/');
+    const replace = (card: Element, title: string) => {
       const marker = snapshot.ownerDocument.createElement('span');
       marker.setAttribute('data-export-placeholder', '');
-      marker.textContent = `[Artifact: ${name}]`;
+      marker.textContent = `[Artifact: ${title}]`;
       card.replaceWith(marker);
-      names.push(name);
+    };
+    for (const [index, card] of cards.entries()) {
+      const file = nativeFileCard(card);
+      if (!file) continue;
+      const previous = old[files.length];
+      const captured = previous?.title === file.title ? previous : { title: file.title };
+      // A virtualized row can lose its control before a later scroll stop.
+      // Reuse an attempted download when a later scroll stop revisits this card.
+      const control = native[index] && nativeFileCard(native[index])?.control;
+      if (!project && !captured.artifact && !captured.error && control) {
+        try {
+          captured.artifact = await readGeneratedFile({ title: file.title, control }, 'Grok');
+        } catch (error) {
+          captured.error = (error as Error).message;
+        }
+      }
+      replace(card, captured.artifact?.title ?? file.title);
+      files.push(captured);
+    }
+    snapshot.querySelectorAll('[role="button"][aria-label]').forEach(card => {
+      const title = fileCardName(card);
+      if (!title) return;
+      replace(card, title);
+      files.push({ title, error: project ? undefined : 'this conversation is not in a project.' });
     });
-    return names;
+    if (files.length || !old.length) this.files.set(key, files);
   }
 
   /**

@@ -8,8 +8,9 @@ export interface CapturedDownload {
 /** Serialized into MAIN. Use the page's own download handler, without guessing its API. */
 export async function readGeneratedDownload(token: string, title: string): Promise<CapturedDownload | { error: string }> {
   try {
+    const origin = document.location.origin;
     if (!/^llm-export-download-[a-z0-9-]+$/i.test(token) || !title.trim()
-        || !['https://chatgpt.com', 'https://claude.ai'].includes(document.location.origin)) {
+        || !['https://chatgpt.com', 'https://claude.ai', 'https://grok.com', 'https://gemini.google.com'].includes(origin)) {
       throw new Error('Invalid generated download request.');
     }
     const controls = document.querySelectorAll<HTMLElement>(`[data-llm-export-download="${token}"]`);
@@ -18,7 +19,22 @@ export async function readGeneratedDownload(token: string, title: string): Promi
     }
     const control = controls[0];
     const label = (control.getAttribute('aria-label') || control.textContent || '').trim();
-    if (!/^(?:파일\s*다운로드|Download(?:\s+.*)?)$/i.test(label)) throw new Error('The selected control is not a file download.');
+    const isGeminiPdf = origin === 'https://gemini.google.com';
+    const isFileDownload = () => {
+      if (isGeminiPdf) {
+        if (!control.matches('gem-menu-item[role="menuitem"][value="download_pdf"]:not([aria-disabled="true"])')) return false;
+        const triggers = document.querySelectorAll('model-response generated-file generated-pdf-preview button[aria-expanded="true"][aria-controls]');
+        return Array.from(triggers).some(trigger =>
+          document.getElementById(trigger.getAttribute('aria-controls') || '')?.contains(control));
+      }
+      if (origin === 'https://grok.com') {
+        return control.matches('button:not(:disabled)')
+          && !!control.closest('[data-testid="assistant-message"] [data-attachment][data-variant="file"]')
+          && [`${title} 다운로드`, `Download ${title}`, `${title} Download`].includes(label);
+      }
+      return /^(?:파일\s*다운로드|Download(?:\s+.*)?)$/i.test(label);
+    };
+    if (!isFileDownload()) throw new Error('The selected control is not a file download.');
     const root = document.documentElement;
     if (root.hasAttribute('data-llm-export-reading-download')) throw new Error('Another generated file is being read.');
     root.setAttribute('data-llm-export-reading-download', token);
@@ -110,6 +126,10 @@ export async function readGeneratedDownload(token: string, title: string): Promi
         let offset = 0;
         for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
       } finally { clearTimeout(timeout); }
+    }
+    if (isGeminiPdf) {
+      if (String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-') throw new Error('The download did not contain a PDF.');
+      mime = 'application/pdf';
     }
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));

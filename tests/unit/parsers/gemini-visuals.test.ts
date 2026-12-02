@@ -348,3 +348,34 @@ it('exports a report and a visual of one answer in page order', async () => {
   expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe('[Artifact: Report.html]\n\n[Artifact: Visual.html]');
   expect(result.artifacts?.map(artifact => artifact.title)).toEqual(['Report.html', 'Visual.html']);
 });
+
+it('exports the PDF option belonging to the generated PDF card', async () => {
+  const name = 'Yongseop_Kim_Ideal_AI_AX_Resume.pdf';
+  document.body.innerHTML = conversation(`<p>Before</p>
+    <generated-file><generated-pdf-preview><div class="title" title="${name}">Resume</div>
+      <button aria-controls="pdf-menu" aria-expanded="false" aria-haspopup="true">내보내기</button>
+    </generated-pdf-preview></generated-file><p>After</p>`);
+  const trigger = document.querySelector<HTMLButtonElement>('button')!;
+  trigger.onclick = () => {
+    trigger.setAttribute('aria-expanded', 'true');
+    document.body.insertAdjacentHTML('beforeend', '<div id="pdf-menu" role="menu"><gem-menu-item role="menuitem" value="download_pdf">PDF</gem-menu-item><gem-menu-item role="menuitem" value="export_pdf_drive">Drive</gem-menu-item></div>');
+  };
+  const payload = 'JVBERi0xLjQK/w==';
+  const send = vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(async (request) => {
+    const control = document.querySelector(`[data-llm-export-download="${request.token}"]`);
+    if (control?.getAttribute('value') !== 'download_pdf') return { success: false, error: 'Wrong menu item' };
+    trigger.setAttribute('aria-expanded', 'false');
+    document.getElementById('pdf-menu')!.remove();
+    return { success: true, download: { title: 'Resume.pdf', base64: payload, mime_type: 'application/pdf', size_bytes: 10 } };
+  });
+  const parser = new GeminiParser();
+  vi.spyOn(parser, 'loadAllMessages').mockResolvedValue();
+
+  const result = await parser.readConversation();
+
+  expect(result.artifacts).toEqual([{ title: 'Resume.pdf', version: 'file', content: payload, encoding: 'base64', mime_type: 'application/pdf', size_bytes: 10 }]);
+  expect(htmlToMarkdown(result.messages[1].contentHtml)).toBe('Before\n\n[Artifact: Resume.pdf]\n\nAfter');
+  expect(result.warnings).toEqual([]);
+  expect(send).toHaveBeenCalledOnce();
+  expect(document.getElementById('pdf-menu')).toBeNull();
+});

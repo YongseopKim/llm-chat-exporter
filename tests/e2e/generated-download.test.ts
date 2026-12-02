@@ -37,8 +37,9 @@ async function restored() {
   })).toBe(true);
 }
 
+// Inline onclick resolves URL to document.URL; qualify the browser API here.
 it('captures real Blob bytes even when the page immediately revokes its download URL', async () => {
-  await fixture(`const blob = new Blob([new Uint8Array(${JSON.stringify(bytes)})], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='results.xlsx'; a.click(); URL.revokeObjectURL(url);`);
+  await fixture(`const blob = new Blob([new Uint8Array(${JSON.stringify(bytes)})], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}); const url=window.URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='results.xlsx'; a.click(); window.URL.revokeObjectURL(url);`);
   const result = await page.evaluate(readGeneratedDownload, token, 'Workbook');
   if ('error' in result) throw new Error(result.error);
   expect(result.title).toBe('results.xlsx');

@@ -1194,6 +1194,66 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  it.each(['grok', 'gemini'] as const)('preserves original generated %s file bytes through the installed extension', async (platform) => {
+    const isPdf = platform === 'gemini';
+    const url = isPdf ? 'https://gemini.google.com/app/generated-pdf-fixture' : 'https://grok.com/c/regular-download-fixture';
+    const title = isPdf ? 'Resume.pdf' : 'report.md';
+    const bytes = Buffer.from(isPdf ? '%PDF-1.4\nBinary\xff' : '\ufeff# Generated report\r\n', isPdf ? 'latin1' : 'utf8');
+    const mime = isPdf ? 'application/pdf' : 'text/markdown';
+    const markup = isPdf ? `
+      <user-query><div class="query-text">Generate a file</div></user-query>
+      <model-response><div class="response-container-content"><message-content><div class="markdown"><p>Before</p>
+        <generated-file><generated-pdf-preview><div class="title" title="Resume_document.pdf">Resume</div>
+          <button id="trigger" aria-haspopup="true" aria-expanded="false" aria-controls="pdf-menu">내보내기</button>
+        </generated-pdf-preview></generated-file><p>After</p>
+      </div></message-content></div></model-response>
+      <div id="pdf-menu" role="menu" hidden><gem-menu-item role="menuitem" id="download" value="download_pdf">PDF</gem-menu-item>
+        <gem-menu-item role="menuitem" id="drive" value="export_pdf_drive">Drive</gem-menu-item></div>` : `
+      <div data-testid="chat-transcript-scroller">
+        <div id="response-u"><div data-testid="user-message">Generate a file</div></div>
+        <div id="response-a"><div data-testid="assistant-message"><p>Before</p>
+          <div data-attachment data-state="ready" data-variant="file"><span>${title}</span>
+            <button aria-label="${title} 열기"></button><button id="download" aria-label="${title} 다운로드"></button>
+          </div><p>After</p>
+        </div></div>
+      </div>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><main>${markup}</main><script>
+      const trigger = document.getElementById('trigger');
+      const menu = document.getElementById('pdf-menu');
+      if (trigger) trigger.onclick = () => { menu.hidden = false; trigger.setAttribute('aria-expanded', 'true'); };
+      const drive = document.getElementById('drive');
+      if (drive) drive.onclick = () => { document.body.dataset.driveClicked = 'true'; };
+      document.getElementById('download').onclick = () => {
+        if (trigger) { menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); }
+        const blob = new Blob([Uint8Array.from(atob('${bytes.toString('base64')}'), c => c.charCodeAt(0))], {type: '${mime}'});
+        const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = '${title}';
+        link.click(); URL.revokeObjectURL(link.href);
+      };
+    </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url);
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records[0].warnings).toBeUndefined();
+      const files = records.filter(r => r._artifact);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatchObject({ title, mime_type: mime, size_bytes: bytes.length, version: 'file' });
+      expect(Buffer.from(files[0].content, isPdf ? 'base64' : 'utf8')).toEqual(bytes);
+      expect(records.find(r => r.role === 'assistant').content).toBe(`Before\n\n[Artifact: ${title}]\n\nAfter`);
+      expect(await page.evaluate(() => document.body.dataset.driveClicked)).toBeUndefined();
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   // Measured 2026-11-30 on gemini.google.com (conversation fabf48747c59f0ca):
   // the visual's iframe points at a "SafeContentFrame" shim on a hashed
   // *.scf.usercontent.goog host. Gemini posts the visual's whole HTML to it
