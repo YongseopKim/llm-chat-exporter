@@ -138,4 +138,14 @@ describe('Claude Docs frame acquisition', () => {
     ]);
     await expect(collectClaudeDoc(1, id, 'Report')).rejects.toThrow(/multiple matching/);
   });
+
+  it('keeps a document that finishes loading while its tab selector is unavailable', async () => {
+    vi.useFakeTimers();
+    const navigation = { frameId: 3, result: { expanded: false, selected: -1, labels: [] } };
+    const editor = { frameId: 4, result: { html: '<p>Complete portfolio.</p>', text: 'Complete portfolio.' } };
+    vi.mocked(chrome.scripting.executeScript).mockResolvedValueOnce([navigation]).mockResolvedValue([navigation, editor]);
+    const pending = collectClaudeDoc(1, id, 'Portfolio');
+    await vi.advanceTimersByTimeAsync(2100);
+    await expect(pending).resolves.toBe('<p>Complete portfolio.</p>');
+  });
 });

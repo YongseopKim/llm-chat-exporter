@@ -963,7 +963,9 @@ describe('E2E: Export Flow', () => {
           const second='<div class="ProseMirror" role="textbox" aria-label="Details"><p>Full second tab.</p></div>';
           rows.forEach((row,i)=>row.querySelector('button').onclick=()=>{
             rows.forEach((r,j)=>r.tabIndex=i===j?0:-1);
-            setTimeout(()=>{document.querySelector('iframe').srcdoc=i?second:first;},60);
+            const iframe=document.querySelector('iframe');
+            if(i)iframe.srcdoc=${JSON.stringify(body.replace('aria-label="Overview"', 'aria-label="Details"'))};
+            setTimeout(()=>{iframe.srcdoc=i?second:first;},320);
           });
         </script>`;
         void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body:
@@ -1326,7 +1328,7 @@ describe('E2E: Export Flow', () => {
         <div data-content-search-unit-key="files:0:user"><div class="whitespace-pre-wrap">Prepare the files</div></div>
         <div data-content-search-unit-key="files:2:assistant">
           <div data-markdown-text-style="assistant-message"><div data-dil-message-id="files"><p>Files are ready.</p>
-            <span data-d-component="pressable" role="link" aria-label="Open 전체 문서 다운로드 (.zip)" data-file="career.zip">전체 문서 다운로드 (.zip)</span>
+            <span data-d-component="pressable" role="link" tabindex="0" aria-label="Open 전체 문서 다운로드 (.zip)" data-file="career.zip">전체 문서 다운로드 (.zip)</span>
           </div></div>
           <div id="list"></div><button aria-controls="list" aria-expanded="false">1개 더</button>
         </div>
@@ -1348,7 +1350,9 @@ describe('E2E: Export Flow', () => {
           const open=button.getAttribute('aria-expanded')==='true';button.setAttribute('aria-expanded',String(!open));
           if(open)list.lastElementChild.remove();else setTimeout(()=>list.append(card('hidden.md')),80);
         };
-        document.querySelector('[data-file]').onclick=()=>download('career.zip');
+        document.querySelector('[data-file]').onkeydown=event=>{
+          if(event.key==='Enter' && document.activeElement===event.currentTarget)download('career.zip');
+        };
       </script></body></html>`;
     await page.setRequestInterception(true);
     const intercept = (request: HTTPRequest) => {
@@ -1408,7 +1412,9 @@ describe('E2E: Export Flow', () => {
         if (trigger) { menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); }
         const blob = new Blob([Uint8Array.from(atob('${bytes.toString('base64')}'), c => c.charCodeAt(0))], {type: '${mime}'});
         const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = '${title}';
-        link.click(); URL.revokeObjectURL(link.href);
+        if (trigger) link.dispatchEvent(new MouseEvent('click', { cancelable: true, bubbles: true }));
+        else link.click();
+        URL.revokeObjectURL(link.href);
       };
     </script></body></html>`;
     await page.setRequestInterception(true);
@@ -1435,17 +1441,19 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
-  it('opens a collapsed Gemini file card and collects the original PDF from its cross-origin preview', async () => {
+  it.each(['native-event', 'viewer-data'])('opens a collapsed Gemini file card and collects the original PDF from its cross-origin preview (%s)', async (source) => {
     const url = 'https://gemini.google.com/app/collapsed-pdf-fixture';
     const origin = `https://${'3a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
     const shim = `${origin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com`;
-    const bytes = Buffer.from('%PDF-1.4\nOriginal\xff', 'latin1');
+    const bytes = Buffer.from('%PDF-1.4\nOriginal\xff\n%%EOF', 'latin1');
     const renderer = `<!doctype html><html><body><canvas></canvas><script>
+      ${source === 'viewer-data' ? `const PDF_URL = 'data:application/pdf;base64,${bytes.toString('base64')}';` : ''}
       window.addEventListener('message', event => {
         if (event.origin !== 'https://gemini.google.com' || event.data !== 'export-pdf') return;
+        if (${JSON.stringify(source)} === 'viewer-data') return;
         const blob = new Blob([Uint8Array.from(atob('${bytes.toString('base64')}'), c => c.charCodeAt(0))], { type: 'application/pdf' });
         const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'OriginalResume.pdf';
-        link.click(); URL.revokeObjectURL(link.href);
+        link.dispatchEvent(new MouseEvent('click', { cancelable: true, bubbles: true })); URL.revokeObjectURL(link.href);
       });
       </script></body></html>`;
     const preview = `<generated-pdf-preview><div class="title" title="Resume.pdf">Resume</div>
@@ -1477,6 +1485,7 @@ describe('E2E: Export Flow', () => {
           }
         };
         menu.firstElementChild.onclick = () => {
+          document.body.dataset.pdfDownloaded = 'true';
           host.querySelector('[aria-controls="pdf-menu"]').setAttribute('aria-expanded', 'false'); menu.hidden = true;
           host.querySelector('iframe').contentWindow.postMessage('export-pdf', '${origin}');
         };
@@ -1494,9 +1503,11 @@ describe('E2E: Export Flow', () => {
       expect(result.success, result.error).toBe(true);
       const rows = result.data!.split('\n').map(row => JSON.parse(row));
       const pdf = rows.find(row => row.version === 'file');
-      expect(pdf).toMatchObject({ title: 'OriginalResume.pdf', mime_type: 'application/pdf', size_bytes: bytes.length });
+      const title = source === 'viewer-data' ? 'Resume.pdf' : 'OriginalResume.pdf';
+      expect(pdf).toMatchObject({ title, mime_type: 'application/pdf', size_bytes: bytes.length });
       expect(Buffer.from(pdf.content, 'base64')).toEqual(bytes);
-      expect(rows.find(r => r.role === 'assistant').content).toBe('Before\n\n[Artifact: OriginalResume.pdf]\n\nAfter');
+      expect(rows.find(r => r.role === 'assistant').content).toBe(`Before\n\n[Artifact: ${title}]\n\nAfter`);
+      expect(await page.evaluate(() => document.body.dataset.pdfDownloaded)).toBe(source === 'viewer-data' ? undefined : 'true');
       expect(rows[0].warnings).toBeUndefined();
       expect(await page.$('generated-file .open-button')).not.toBeNull();
     } finally {

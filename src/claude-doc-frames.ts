@@ -10,10 +10,15 @@ interface DocTabs {
   labels: string[];
 }
 
+interface DocEditor {
+  html: string;
+  text: string;
+}
+
 /** Serialized by chrome.scripting: this function must be self-contained. */
 export function readClaudeDocFrame(artifactId: string, title: string): string | null;
-export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | null;
-export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | null {
+export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | DocEditor | null;
+export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | DocEditor | null {
   const artifactOrigin = `https://${artifactId}.frame.claudeusercontent.com`;
   if (action && document.location.origin === artifactOrigin) {
     const toggle = document.querySelector<HTMLButtonElement>('[role="toolbar"][aria-label="Document actions"] button[aria-label="Tabs"][aria-expanded]');
@@ -27,8 +32,11 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
           candidate.closest('[role="treeitem"]') === row && candidate.textContent?.trim() === label);
         return button && label ? [{ row, button, label }] : [];
       });
-      const selected = () => choices.findIndex(({ row }) => row.getAttribute('aria-selected') === 'true'
-        || row.classList.contains('bg-fill-ghost-selected') || row.tabIndex === 0);
+      const selected = () => {
+        const active = choices.findIndex(({ row }) => row.getAttribute('aria-selected') === 'true'
+          || row.classList.contains('bg-fill-ghost-selected'));
+        return active >= 0 ? active : choices.findIndex(({ row }) => row.tabIndex === 0);
+      };
       if (action.select !== undefined && action.select !== selected()) choices[action.select]?.button.click();
       return { expanded: expanded(), selected: selected(), labels: choices.map(({ label }) => label) };
     }
@@ -160,7 +168,8 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
   });
   copy.querySelectorAll('button, svg, script, style, nav, .ProseMirror-separator, .ProseMirror-trailingBreak')
     .forEach(node => node.remove());
-  return copy.innerHTML;
+  const html = copy.innerHTML;
+  return action ? { html, text: copy.textContent?.replace(/\s+/g, ' ').trim() ?? '' } : html;
 }
 
 export async function collectClaudeDoc(tabId: number, artifactId: string, title: string): Promise<string> {
@@ -171,14 +180,17 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
     const results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true }, func: readClaudeDocFrame, args: [artifactId, title, action],
     });
-    const bodies = results.flatMap(({ result }) => typeof result === 'string' && result.trim() ? [result] : []);
+    const bodies = results.flatMap(({ result }) => {
+      if (typeof result === 'string' && result.trim()) return [{ html: result, text: result }];
+      return result && typeof result === 'object' && 'html' in result ? [result] : [];
+    });
     const tabs = results.map(({ result }) => result).find((result): result is DocTabs =>
-      !!result && typeof result === 'object' && Array.isArray(result.labels));
+      !!result && typeof result === 'object' && 'labels' in result && Array.isArray(result.labels));
     if (bodies.length > 1) throw new Error('Claude: multiple matching document editors are open.');
     return { body: bodies[0], tabs };
   };
-  const waitForView = async <T>(inspect: () => Promise<T | undefined>, description: string): Promise<T> => {
-    const deadline = Date.now() + 10000;
+  const waitForView = async <T>(inspect: () => Promise<T | undefined>, description: string, timeout = 10000): Promise<T> => {
+    const deadline = Date.now() + timeout;
     do {
       const found = await inspect();
       if (found !== undefined) return found;
@@ -190,30 +202,48 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
   const initial = await waitForView(async () => {
     const view = await read();
     if (view.tabs) return view;
-    const dashboard = view.body && /^<!doctype html>/i.test(view.body);
-    if (view.body && (!dashboard || view.body === previousDashboard)) return view;
-    previousDashboard = dashboard ? view.body : undefined;
+    const dashboard = view.body && /^<!doctype html>/i.test(view.body.html);
+    if (view.body && (!dashboard || view.body.html === previousDashboard)) return view;
+    previousDashboard = dashboard ? view.body.html : undefined;
   }, `the Claude Docs document "${title}"`);
-  if (!initial.tabs) return initial.body;
+  if (!initial.tabs) return initial.body.html;
 
   const wasExpanded = initial.tabs.expanded;
   let selected = initial.tabs.selected;
+  let fallbackBody: DocEditor | undefined = initial.body;
   try {
-    const tabs = await waitForView(async () => {
-      const { tabs } = await read({ expanded: true });
-      return tabs?.labels.length && tabs.selected >= 0 ? tabs : undefined;
-    }, `the tabs of "${title}"`);
+    let tabs: DocTabs;
+    try {
+      tabs = await waitForView(async () => {
+        const { tabs, body } = await read({ expanded: true });
+        fallbackBody ??= body;
+        return tabs && (tabs.labels.length === 1 || (tabs.labels.length > 1 && tabs.selected >= 0)) ? tabs : undefined;
+      }, `the tabs of "${title}"`, 2000);
+    } catch (error) {
+      if (!fallbackBody) throw error;
+      return fallbackBody.html;
+    }
     selected = tabs.selected;
-    if (tabs.labels.length === 1 && initial.body) return initial.body;
+    if (tabs.labels.length === 1) {
+      const body = fallbackBody ?? await waitForView(async () => (await read({ tabTitle: tabs.labels[0] })).body,
+        `tab "${tabs.labels[0]}" of "${title}"`);
+      return body.html;
+    }
+
+    const startingBody = fallbackBody ?? await waitForView(async () => (await read({ tabTitle: tabs.labels[selected] })).body,
+      `the starting tab of "${title}"`);
+    let previous = startingBody;
 
     const parts: string[] = [];
     for (const [index, label] of tabs.labels.entries()) {
-      const body = index === selected && initial.body ? initial.body : await waitForView(async () => {
+      const body = index === selected ? startingBody : await waitForView(async () => {
         const view = await read({ select: index, tabTitle: label });
-        return view.tabs?.selected === index ? view.body : undefined;
+        // The host renames the same editor before its new tab content arrives.
+        return view.tabs?.selected === index && view.body?.text !== previous.text ? view.body : undefined;
       }, `tab "${label}" of "${title}"`);
+      if (index !== selected) previous = body;
       const safeLabel = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      parts.push(tabs.labels.length === 1 ? body : `<section><h2>${safeLabel}</h2>${body}</section>`);
+      parts.push(`<section><h2>${safeLabel}</h2>${body.html}</section>`);
     }
     return parts.join('\n');
   } finally {

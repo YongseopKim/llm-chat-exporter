@@ -22,6 +22,7 @@ export async function readGeneratedDownload(token: string, title: string, frameR
       throw new Error('The generated file download control is unavailable.');
     }
     const label = (control?.getAttribute('aria-label') || control?.textContent || '').trim();
+    const zipLink = origin === 'https://chatgpt.com' && control?.matches('[data-d-component="pressable"][role="link"]');
     const isGeminiPdf = !!frameReply || origin === 'https://gemini.google.com';
     let preview: Element | null = null;
     const isFileDownload = () => {
@@ -38,7 +39,7 @@ export async function readGeneratedDownload(token: string, title: string, frameR
           && !!control.closest('[data-testid="assistant-message"] [data-attachment][data-variant="file"]')
           && [`${title} 다운로드`, `Download ${title}`, `${title} Download`].includes(label);
       }
-      if (origin === 'https://chatgpt.com' && control.matches('[data-d-component="pressable"][role="link"]')) {
+      if (zipLink) {
         return /^Open\s+.+\(\.zip\)$/i.test(label) && !!control.closest('[data-content-search-unit-key$=":assistant"]');
       }
       return /^(?:파일\s*다운로드|Download(?:\s+.*)?)$/i.test(label);
@@ -47,40 +48,50 @@ export async function readGeneratedDownload(token: string, title: string, frameR
     const root = document.documentElement;
     if (root.hasAttribute('data-llm-export-reading-download')) throw new Error('Another generated file is being read.');
     root.setAttribute('data-llm-export-reading-download', token);
-    const originalClick = HTMLAnchorElement.prototype.click;
+    const anchorPrototype = HTMLAnchorElement.prototype;
+    const originalClick = anchorPrototype.click;
+    const originalDispatch = anchorPrototype.dispatchEvent;
+    const dispatchDescriptor = Object.getOwnPropertyDescriptor(anchorPrototype, 'dispatchEvent');
     const originalOpen = window.open;
     const originalCreate = URL.createObjectURL;
     const previousFocus = document.activeElement as HTMLElement | null;
     const blobs = new Map<string, Blob>();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let clickFallback: ReturnType<typeof setTimeout> | undefined;
+    let linkSeen = false;
     type Selection = { url: string; title: string; blob?: Blob } | { captured: CapturedDownload };
     let resolve!: (value: Selection) => void;
     let reject!: (error: Error) => void;
     const selected = new Promise<Selection>((yes, no) => { resolve = yes; reject = no; });
     const maxBytes = 25 * 1024 * 1024;
+    const isPdf = (file: CapturedDownload | null | undefined): file is CapturedDownload =>
+      file?.mime_type === 'application/pdf' && typeof file.title === 'string' && /\.pdf$/i.test(file.title)
+      && Number.isInteger(file.size_bytes) && file.size_bytes >= 5 && file.size_bytes <= maxBytes
+      && typeof file.base64 === 'string' && file.base64.length === 4 * Math.ceil(file.size_bytes / 3)
+      && file.base64.startsWith('JVBERi0');
 
     // The PDF viewer can handle the menu command and create the download in
     // its own realm. Arm only the frame belonging to this menu's preview.
-    const armPreview = async (host: Element): Promise<MessagePort | undefined> => {
+    const armPreview = async (host: Element): Promise<{ port: MessagePort; embedded?: CapturedDownload } | undefined> => {
       const started = Date.now();
       let reloaded = false;
-      while (Date.now() - started < 3200 && host.isConnected && control.isConnected) {
+      while (Date.now() - started < 5000 && host.isConnected) {
         const frame = host.querySelector<HTMLIFrameElement>('web-preview iframe');
         if (!frame?.contentWindow) return undefined;
         const src = frame.getAttribute('src');
         const target = new URL(frame.src);
         if (!src || !geminiFrameOrigin.test(target.origin)) return undefined;
         const channel = new MessageChannel();
-        const ready = await new Promise<boolean>(done => {
-          const limit = setTimeout(() => done(false), 120);
+        const ready = await new Promise<{ embedded?: CapturedDownload } | null>(done => {
+          const limit = setTimeout(() => done(null), 120);
           channel.port1.onmessage = event => {
             if (event.data?.ready !== true) return;
             clearTimeout(limit);
-            done(true);
+            done(isPdf(event.data.embedded) ? { embedded: event.data.embedded } : {});
           };
-          frame.contentWindow!.postMessage({ type: 'LLM_EXPORT_GEMINI_PDF', token, title }, target.origin, [channel.port2]);
+          frame.contentWindow!.postMessage({ type: 'LLM_EXPORT_GEMINI_PDF_V2', token, title }, target.origin, [channel.port2]);
         });
-        if (ready) return channel.port1;
+        if (ready) return { ...ready, port: channel.port1 };
         channel.port1.postMessage('cancel');
         channel.port1.close();
         if (!reloaded && Date.now() - started > 800) {
@@ -92,15 +103,26 @@ export async function readGeneratedDownload(token: string, title: string, frameR
     const accept = (href: string, filename?: string): boolean => {
       let url: URL;
       try { url = new URL(href, document.baseURI); } catch { return false; }
-      if (!['https:', 'blob:'].includes(url.protocol) || url.username || url.password
+      const dataPdf = isGeminiPdf && /^data:application\/pdf[;,]/i.test(url.href);
+      if ((!dataPdf && !['https:', 'blob:'].includes(url.protocol)) || url.username || url.password
           || (url.protocol === 'blob:' && url.origin !== document.location.origin)) return false;
       if (!filename && url.origin === document.location.origin
           && url.pathname === document.location.pathname && url.search === document.location.search) return false;
+      linkSeen = true;
       resolve({ url: url.href, title: filename?.trim() || title, blob: blobs.get(url.href) });
       return true;
     };
     const interceptClick = function(this: HTMLAnchorElement): void {
       if (!accept(this.href, this.download)) originalClick.call(this);
+    };
+    const interceptDispatch = function(this: HTMLAnchorElement, event: Event): boolean {
+      // A download helper can dispatch a synthetic click on a detached link.
+      // Such an event never reaches the document's listener or .click().
+      if (event.type === 'click' && !event.isTrusted && this.hasAttribute('download') && accept(this.href, this.download)) {
+        event.preventDefault();
+        return false;
+      }
+      return originalDispatch.call(this, event);
     };
     const interceptOpen: typeof window.open = (url) => {
       if (url && accept(String(url))) return null;
@@ -120,8 +142,13 @@ export async function readGeneratedDownload(token: string, title: string, frameR
     let download: Selection;
     let armed: MessagePort | undefined;
     try {
-      if (preview) armed = await armPreview(preview);
-      HTMLAnchorElement.prototype.click = interceptClick;
+      if (preview) {
+        const viewer = await armPreview(preview);
+        armed = viewer?.port;
+        if (viewer?.embedded) return viewer.embedded;
+      }
+      anchorPrototype.click = interceptClick;
+      anchorPrototype.dispatchEvent = interceptDispatch;
       window.open = interceptOpen;
       URL.createObjectURL = interceptCreate;
       document.addEventListener('click', interceptEvent, true);
@@ -134,21 +161,32 @@ export async function readGeneratedDownload(token: string, title: string, frameR
       } else {
         if (armed) armed.onmessage = event => {
           const file = event.data as CapturedDownload | null;
-          if (file?.mime_type === 'application/pdf' && typeof file.title === 'string' && /\.pdf$/i.test(file.title)
-              && Number.isInteger(file.size_bytes) && file.size_bytes >= 5 && file.size_bytes <= maxBytes
-              && typeof file.base64 === 'string' && file.base64.length === 4 * Math.ceil(file.size_bytes / 3)
-              && file.base64.startsWith('JVBERi0')) resolve({ captured: file });
+          if (isPdf(file)) resolve({ captured: file });
         };
-        control.click();
+        if (zipLink) {
+          control.focus({ preventScroll: true });
+          const keys = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+          const activate = new KeyboardEvent('keydown', keys);
+          control.dispatchEvent(activate);
+          control.dispatchEvent(new KeyboardEvent('keyup', keys));
+          if (!activate.defaultPrevented && !linkSeen) {
+            clickFallback = setTimeout(() => { if (!linkSeen) control.click(); }, 750);
+          }
+        } else control.click();
       }
       download = await selected;
     } finally {
       if (timer) clearTimeout(timer);
+      if (clickFallback) clearTimeout(clickFallback);
       if (armed) {
         armed.postMessage('cancel');
         armed.close();
       }
-      if (HTMLAnchorElement.prototype.click === interceptClick) HTMLAnchorElement.prototype.click = originalClick;
+      if (anchorPrototype.click === interceptClick) anchorPrototype.click = originalClick;
+      if (anchorPrototype.dispatchEvent === interceptDispatch) {
+        if (dispatchDescriptor) Object.defineProperty(anchorPrototype, 'dispatchEvent', dispatchDescriptor);
+        else Reflect.deleteProperty(anchorPrototype, 'dispatchEvent');
+      }
       if (window.open === interceptOpen) window.open = originalOpen;
       if (URL.createObjectURL === interceptCreate) URL.createObjectURL = originalCreate;
       document.removeEventListener('click', interceptEvent, true);
