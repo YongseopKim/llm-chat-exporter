@@ -21,11 +21,17 @@ export function readClaudeDocFrame(artifactId: string, title: string, action: Do
 export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | DocEditor | null {
   const artifactOrigin = `https://${artifactId}.frame.claudeusercontent.com`;
   if (action && document.location.origin === artifactOrigin) {
-    const toggle = document.querySelector<HTMLButtonElement>('[role="toolbar"][aria-label="Document actions"] button[aria-label="Tabs"][aria-expanded]');
+    const toolbar = document.querySelector('[role="toolbar"][aria-label="Document actions"]');
+    const rail = toolbar?.querySelector<HTMLButtonElement>('button[data-testid="tab-rail-trigger"][aria-expanded]');
+    const toggle = rail ?? toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Tabs"][aria-expanded]');
     if (toggle) {
       const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
       if (action.expanded !== undefined && expanded() !== action.expanded) toggle.click();
-      const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Tabs"] [role="treeitem"][aria-label]'));
+      // In the narrow viewer the portal and the hidden sidebar can each have
+      // a copy of the tree. This button exposes its controlled ID after opening.
+      const controls = toggle.getAttribute('aria-controls');
+      const panel = controls ? document.getElementById(controls) : rail ? null : document;
+      const rows = Array.from(panel?.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Tabs"] [role="treeitem"][aria-label]') ?? []);
       const choices = rows.flatMap(row => {
         const label = row.getAttribute('aria-label')?.trim();
         const button = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).find(candidate =>

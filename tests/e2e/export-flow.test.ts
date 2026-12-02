@@ -998,10 +998,12 @@ describe('E2E: Export Flow', () => {
     { title: 'Renamed report', label: 'Old report title', heading: 'Renamed report' },
     { title: 'SVG report', label: 'SVG report', heading: 'SVG report', diagram: true },
     { title: 'Tabbed document', label: 'Overview', heading: 'Tabbed document', tabs: true },
+    { title: 'Tabbed document in the narrow viewer', label: 'Overview', heading: 'Tabbed document in the narrow viewer', tabs: true, tabRail: true },
   ])('exports Claude Docs from nested sandboxed frames: $title', async (testCase) => {
     const { title, label, heading } = testCase;
     const diagram = 'diagram' in testCase && testCase.diagram;
     const tabs = 'tabs' in testCase && testCase.tabs;
+    const tabRail = 'tabRail' in testCase && testCase.tabRail;
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const frameUrl = `https://${artifactId}.frame.claudeusercontent.com/`;
     const widget = diagram ? '<style>:root{--diagram-fill:rgb(232,218,255);--diagram-axis:rgb(50,40,60)}</style><div data-lfile-widget="diagram" data-lfile-widget-state="live"><svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages"><defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z" fill="var(--diagram-axis)"/></marker></defs><rect x="24" y="40" width="200" height="80" fill="var(--diagram-fill)"/><text x="30" y="70" fill="var(--diagram-axis)">Single administrator</text><path d="M240 98H264" stroke="var(--diagram-axis)" marker-end="url(#ledger-arrow)"/></svg></div><p>Ledger structure: six stages</p>' : '';
@@ -1020,13 +1022,24 @@ describe('E2E: Export Flow', () => {
         // runtime widget. Do not let that initial editor count as complete.
         const hydrate = diagram ? `setTimeout(()=>{document.querySelector('[data-lfile-embed-body]').innerHTML=${JSON.stringify(widget)};},5000);` : '';
         const srcdoc = `<body><script>document.body.innerHTML=${JSON.stringify(body)};${hydrate}<\/script></body>`;
-        const tabNavigation = `<div role="toolbar" aria-label="Document actions"><button aria-label="Tabs" aria-expanded="false">Tabs</button></div>
-          <div role="tree" aria-label="Tabs" hidden><div role="treeitem" aria-label="Overview" tabindex="0"><button>Overview</button></div>
+        const toggle = tabRail
+          ? '<button aria-label="Overview, tabs" data-testid="tab-rail-trigger" aria-expanded="false">Overview</button>'
+          : '<button aria-label="Tabs" aria-expanded="false">Tabs</button>';
+        const tree = `<div role="tree" aria-label="Tabs" ${tabRail ? '' : 'hidden'}><div role="treeitem" aria-label="Overview" tabindex="0"><button>Overview</button></div>
           <div role="treeitem" aria-label="Details" tabindex="-1"><button>Details</button></div></div>`;
+        const tabNavigation = `<div role="toolbar" aria-label="Document actions">${toggle}</div>${tabRail
+          ? '<div role="tree" aria-label="Tabs" hidden><div role="treeitem" aria-label="Hidden duplicate" tabindex="0"><button>Hidden duplicate</button></div></div>' +
+            `<div id="tab-panel" hidden>${tree}</div>` : tree}`;
         const tabScript = `<script>
-          const toggle=document.querySelector('button[aria-label="Tabs"]');const tree=document.querySelector('[role="tree"]');
-          const rows=[...tree.querySelectorAll('[role="treeitem"]')];
-          toggle.onclick=()=>{tree.hidden=!tree.hidden;toggle.setAttribute('aria-expanded',String(!tree.hidden));};
+          const toggle=document.querySelector('[role="toolbar"] button');
+          const panel=document.getElementById('tab-panel') || document.querySelector('[role="tree"]');
+          const rows=[...panel.querySelectorAll('[role="treeitem"]')];
+          toggle.onclick=()=>{
+            panel.hidden=!panel.hidden;
+            toggle.setAttribute('aria-expanded',String(!panel.hidden));
+            if(panel.id && !panel.hidden) toggle.setAttribute('aria-controls', panel.id);
+            else toggle.removeAttribute('aria-controls');
+          };
           const first=${JSON.stringify(srcdoc).replace(/<\//g, '<\\/')};
           const second='<div class="ProseMirror" role="textbox" aria-label="Details"><p>Full second tab.</p></div>';
           rows.forEach((row,i)=>row.querySelector('button').onclick=()=>{
@@ -1063,9 +1076,10 @@ describe('E2E: Export Flow', () => {
         expect(artifact?.content).not.toContain('Static picture copy.');
         expect(artifact?.content).toContain('## Overview');
         expect(artifact?.content).toContain('## Details\n\nFull second tab.');
+        expect(artifact?.content).not.toContain('Hidden duplicate');
         const navigation = page.frames().find(frame => frame.url() === frameUrl)!;
-        expect(await navigation.$eval('[role="treeitem"][tabindex="0"]', row => row.getAttribute('aria-label'))).toBe('Overview');
-        expect(await navigation.$eval('button[aria-label="Tabs"]', button => button.getAttribute('aria-expanded'))).toBe('false');
+        expect(await navigation.$eval(`${tabRail ? '#tab-panel ' : ''}[role="treeitem"][tabindex="0"]`, row => row.getAttribute('aria-label'))).toBe('Overview');
+        expect(await navigation.$eval('[role="toolbar"] button', button => button.getAttribute('aria-expanded'))).toBe('false');
       }
       if (diagram) {
         const encoded = artifact.content.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
