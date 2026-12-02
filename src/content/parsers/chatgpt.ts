@@ -45,6 +45,7 @@ const TURN_TEST_ID_PATTERN = /^conversation-turn-(\d+)$/;
 
 /** The container of a prompt the page shows as typed (see extractBodyHtml) */
 const TYPED_PROMPT_SELECTOR = '.whitespace-pre-wrap';
+const VIRTUAL_TURN_SELECTOR = '[data-virtualized-turn]';
 
 function isUndrawnRichAnswer(rich: Element): boolean {
   return !rich.firstElementChild && !rich.textContent?.trim();
@@ -212,6 +213,8 @@ export class ChatGPTParser extends BaseParser {
     await super.loadAllMessages({
       startFromBottom: true,
       anchorWithinViewport: true,
+      isBottomReady: this.conversationRoot.querySelector(VIRTUAL_TURN_SELECTOR)
+        ? container => this.hasMountedBottomTurn(container) : undefined,
       ...options,
       root: this.conversationRoot,
       isLoading: options.isLoading || (() => Array.from(this.getConversationRoot().querySelectorAll('[role="status"]'))
@@ -295,6 +298,16 @@ export class ChatGPTParser extends BaseParser {
   /** Return currently mounted, non-scaffold ChatGPT turns. */
   private getLiveMessageNodes(): HTMLElement[] {
     return super.getMessageNodes().filter((node) => this.hasExportableContent(node));
+  }
+
+  /** Old turns can stay mounted while the last virtualized turn is arriving. */
+  private hasMountedBottomTurn(container: HTMLElement): boolean {
+    const viewport = container.getBoundingClientRect();
+    const turns = container.querySelectorAll(VIRTUAL_TURN_SELECTOR);
+    const last = turns[turns.length - 1];
+    const box = last?.getBoundingClientRect();
+    return !!box && box.bottom > viewport.top && box.top < viewport.bottom
+      && this.getLiveMessageNodes().some(node => last.contains(node));
   }
 
   /** The search unit can mount before the rich answer has drawn into it. */

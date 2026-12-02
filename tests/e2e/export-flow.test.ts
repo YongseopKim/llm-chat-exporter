@@ -1245,6 +1245,56 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
+  it('captures the newest ChatGPT turn when it mounts late after a jump from the middle', async () => {
+    const url = 'https://chatgpt.com/c/late-newest-turn-fixture';
+    const turn = (key: string) => `<div data-turn-key="${key}">
+      <div data-content-search-unit-key="${key}:0:user"><div class="whitespace-pre-wrap">Prompt ${key}</div></div>
+      <div data-content-search-unit-key="${key}:2:assistant">
+        <div data-markdown-text-style="assistant-message"><p>Answer ${key}</p></div>
+      </div>
+    </div>`;
+    const body = `<!doctype html><html><head><meta charset="utf-8"><style>
+      .thread-scroll-container { height: 400px; overflow-y: auto; }
+      [data-virtualized-turn] { height: 750px; }
+      </style></head><body><main><div class="thread-scroll-container">
+      <div data-virtualized-turn>${turn('first')}</div>
+      <div data-virtualized-turn>${turn('middle')}</div>
+      <div data-virtualized-turn id="newest"></div>
+      </div></main><script>
+        const scroller = document.querySelector('.thread-scroll-container');
+        const newest = document.getElementById('newest');
+        scroller.scrollTop = 750;
+        let mount;
+        scroller.onscroll = () => {
+          clearTimeout(mount);
+          if (scroller.scrollTop === scroller.scrollHeight - scroller.clientHeight) {
+            mount = setTimeout(() => { newest.innerHTML = ${JSON.stringify(turn('newest'))}; }, 650);
+          } else {
+            newest.replaceChildren();
+          }
+        };
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url);
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const messages = response.data!.split('\n').map(row => JSON.parse(row)).filter(row => row.role);
+      expect(messages.map(row => row.content)).toEqual([
+        'Prompt first', 'Answer first', 'Prompt middle', 'Answer middle', 'Prompt newest', 'Answer newest',
+      ]);
+      expect(await page.evaluate(() => document.querySelector('.thread-scroll-container')!.scrollTop)).toBe(750);
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   it.each(['grok', 'gemini'] as const)('preserves original generated %s file bytes through the installed extension', async (platform) => {
     const isPdf = platform === 'gemini';
     const url = isPdf ? 'https://gemini.google.com/app/generated-pdf-fixture' : 'https://grok.com/c/regular-download-fixture';

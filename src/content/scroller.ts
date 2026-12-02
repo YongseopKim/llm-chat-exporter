@@ -47,6 +47,9 @@ export interface ScrollOptions {
   /** Include newer virtualized turns even when export begins at the top or middle. */
   startFromBottom?: boolean;
 
+  /** After jumping to the bottom, wait for the platform to mount its newest window. */
+  isBottomReady?: (container: HTMLElement) => boolean;
+
   /** Reacquire a scroller replaced while a platform source drawer is opened. */
   recoverContainer?: boolean;
 
@@ -375,6 +378,19 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
     if (options.startFromBottom) {
       container.scrollTop = reversed ? 0 : container.scrollHeight;
       await waitForStable(container, quietPeriod, stepDelay, contentSelector);
+      if (options.isBottomReady) {
+        const deadline = Date.now() + loadTimeout;
+        refreshContainer();
+        const bottom = () => reversed ? 0 : container.scrollHeight - container.clientHeight;
+        while (Math.abs(container.scrollTop - bottom()) > 1 || !options.isBottomReady(container)) {
+          if (Date.now() >= deadline) {
+            throw new Error('The newest conversation messages are still loading. Please wait and export again.');
+          }
+          if (Math.abs(container.scrollTop - bottom()) > 1) container.scrollTop = bottom();
+          await wait(Math.min(100, loadTimeout));
+          refreshContainer();
+        }
+      }
     }
     // Start collection at the newest window when requested. Mixing an earlier
     // initial window into a later bottom window would reverse their order.
