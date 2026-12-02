@@ -1324,8 +1324,11 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
-  it('exports the ChatGPT ZIP link and every card behind the file list disclosure', async () => {
+  it.each(['native', 'sandbox reference'] as const)('exports the ChatGPT ZIP link and every card behind the file list disclosure (%s)', async (archiveSource) => {
     const url = 'https://chatgpt.com/c/generated-files-disclosure';
+    const zipBytes = Buffer.from('UEsDBBQAAAAAAAAAIQAI/2j0EAAAABAAAAAKAAAAcmVhZG1lLnR4dE9yaWdpbmFsIGJ5dGVzLgpQSwECFAMUAAAAAAAAACEACP9o9BAAAAAQAAAACgAAAAAAAAAAAAAAgAEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA4AAAAAAA=', 'base64');
+    const sandbox = archiveSource === 'sandbox reference';
+    const archiveFilename = 'Original Career.zip';
     const html = `<!doctype html><html><body><main>
       <div data-turn-key="files">
         <div data-content-search-unit-key="files:0:user"><div class="whitespace-pre-wrap">Prepare the files</div></div>
@@ -1354,13 +1357,32 @@ describe('E2E: Export Flow', () => {
           if(open)list.lastElementChild.remove();else setTimeout(()=>list.append(card('hidden.md')),80);
         };
         document.querySelector('[data-file]').onkeydown=event=>{
-          if(event.key==='Enter' && document.activeElement===event.currentTarget)download('career.zip');
+          if(!${sandbox} && event.key==='Enter' && document.activeElement===event.currentTarget)download('career.zip');
         };
       </script></body></html>`;
     await page.setRequestInterception(true);
+    const resolverRequests: Array<{ path: string | null; message: string | null; authorized: boolean }> = [];
+    const storageRequests: string[] = [];
     const intercept = (request: HTTPRequest) => {
+      const target = new URL(request.url());
+      const reply = (data: unknown) => void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
       if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
-      else void request.abort();
+      else if (sandbox && target.origin === 'https://chatgpt.com') {
+        if (target.pathname === '/api/auth/session') reply({ accessToken: 'fixture-token' });
+        else if (target.pathname === '/backend-api/conversation/generated-files-disclosure') reply({ mapping: {
+          files: { message: { metadata: { model_dil_v2: { appData: { opGenui: {
+            model: [{ type: 'pressable', props: { href: 'sandbox:/mnt/data/Original%20Career.zip' } }],
+          } } } } } },
+          unrelated: { message: { content: { parts: ['sandbox:/mnt/data/Unrelated.zip'] } } },
+        } });
+        else if (target.pathname === '/backend-api/conversation/generated-files-disclosure/interpreter/download') {
+          resolverRequests.push({ path: target.searchParams.get('sandbox_path'), message: target.searchParams.get('message_id'), authorized: request.headers().authorization === 'Bearer fixture-token' });
+          reply({ download_url: 'https://files.oaiusercontent.com/generated-archive', file_name: archiveFilename });
+        } else void request.abort();
+      } else if (sandbox && request.url() === 'https://files.oaiusercontent.com/generated-archive') {
+        storageRequests.push(request.headers().authorization ?? '');
+        void request.respond({ status: 200, contentType: 'application/octet-stream', headers: { 'access-control-allow-origin': '*' }, body: zipBytes });
+      } else void request.abort();
     };
     page.on('request', intercept);
     try {
@@ -1369,10 +1391,16 @@ describe('E2E: Export Flow', () => {
       expect(response.success, response.error).toBe(true);
       const rows = response.data!.split('\n').map(row => JSON.parse(row));
       const files = rows.filter(row => row.version === 'file');
-      expect(files.map(row => row.title).sort()).toEqual(['career.zip', 'hidden.md', 'visible.md']);
+      expect(files.map(row => row.title).sort()).toEqual([sandbox ? archiveFilename : 'career.zip', 'hidden.md', 'visible.md']);
       for (const file of files) {
-        expect(Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8').toString()).toBe(file.title);
+        const bytes = Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8');
+        if (file.title === archiveFilename) expect(bytes).toEqual(zipBytes);
+        else expect(bytes.toString()).toBe(file.title);
         expect(rows.find(row => row.role === 'assistant').content).toContain(`[Artifact: ${file.title}]`);
+      }
+      if (sandbox) {
+        expect(resolverRequests).toEqual([{ path: `/mnt/data/${archiveFilename}`, message: 'files', authorized: true }]);
+        expect(storageRequests).toEqual(['']);
       }
       expect(rows[0].warnings).toBeUndefined();
       expect(await page.$eval('button[aria-controls="list"]', n => n.getAttribute('aria-expanded'))).toBe('false');

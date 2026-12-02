@@ -29,7 +29,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ success: false, error: 'Generated downloads must be requested by their conversation.' });
     return false;
   }
-  collectGeneratedDownload(sender.tab.id, message.token, message.title).then(
+  collectGeneratedDownload(sender.tab.id, message.token, message.title, new URL(sender.url).origin).then(
     download => sendResponse({ success: true, download }),
     error => sendResponse({ success: false, error: error.message }),
   );

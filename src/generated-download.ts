@@ -1,3 +1,5 @@
+import { readChatGPTArchive } from './chatgpt-archive';
+
 export interface CapturedDownload {
   title: string;
   base64: string;
@@ -241,10 +243,21 @@ export async function readGeneratedDownload(token: string, title: string, frameR
   }
 }
 
-export async function collectGeneratedDownload(tabId: number, token: string, title: string): Promise<CapturedDownload> {
+export async function collectGeneratedDownload(tabId: number, token: string, title: string, origin?: string): Promise<CapturedDownload> {
+  let archiveError: string | undefined;
+  if (origin === 'https://chatgpt.com' && /\.zip$/i.test(title)) {
+    try {
+      const [archive] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: readChatGPTArchive, args: [token] });
+      const original = archive?.result;
+      if (original) {
+        if (!('error' in original)) return original;
+        archiveError = original.error;
+      }
+    } catch { archiveError = 'ChatGPT ZIP file reference could not be read.'; }
+  }
   const results = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: readGeneratedDownload, args: [token, title] });
   const result = results[0]?.result;
-  if (result && 'error' in result) throw new Error(result.error);
+  if (result && 'error' in result) throw new Error(archiveError || result.error);
   if (!result || typeof result.base64 !== 'string' || typeof result.title !== 'string'
       || typeof result.mime_type !== 'string' || typeof result.size_bytes !== 'number') {
     throw new Error('The page did not return generated file bytes.');
