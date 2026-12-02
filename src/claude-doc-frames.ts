@@ -48,6 +48,9 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
   if (belongsToArtifact && !document.querySelector('.ProseMirror[role="textbox"]')) {
     const root = document.body;
     if (!root) return null;
+    // Claude Docs keeps an additional picture/print frame with the same
+    // document prose. Only the live ProseMirror frame can identify its tab.
+    if (root.querySelector('article[data-lfile-doc][data-lfile-prose]')) return null;
     const frames = Array.from(root.querySelectorAll('iframe')).filter(frame => {
       const style = window.getComputedStyle(frame);
       return !frame.hidden && style.display !== 'none' && style.visibility !== 'hidden';

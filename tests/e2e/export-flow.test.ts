@@ -968,8 +968,10 @@ describe('E2E: Export Flow', () => {
             setTimeout(()=>{iframe.srcdoc=i?second:first;},320);
           });
         </script>`;
+        const picture = `<iframe data-testid="lfile-snapshot-view" aria-label="Document (picture)" sandbox="allow-scripts"
+          srcdoc="<article data-lfile-doc data-prose='main' data-lfile-prose='ln-body'><h1>${heading}</h1><p>Static picture copy.</p></article>"></iframe>`;
         void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body:
-          `${tabs ? tabNavigation : ''}<iframe data-testid="ldoc-iframe" sandbox="allow-scripts" srcdoc="${srcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>${tabs ? tabScript : ''}` });
+          `${tabs ? tabNavigation : ''}<iframe data-testid="ldoc-iframe" sandbox="allow-scripts" srcdoc="${srcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>${tabs ? picture + tabScript : ''}` });
       } else if (url.origin === 'https://claude.ai' && url.pathname === CLAUDE_API_PATH) {
         void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(getClaudeConversation()) });
       } else { void request.continue(); }
@@ -990,6 +992,7 @@ describe('E2E: Export Flow', () => {
       expect(artifact?.content).toContain('| [Evidence](https://example.org/report) |');
       expect(artifact?.content).not.toContain('hidden reasoning');
       if (tabs) {
+        expect(artifact?.content).not.toContain('Static picture copy.');
         expect(artifact?.content).toContain('## Overview');
         expect(artifact?.content).toContain('## Details\n\nFull second tab.');
         const navigation = page.frames().find(frame => frame.url() === frameUrl)!;
