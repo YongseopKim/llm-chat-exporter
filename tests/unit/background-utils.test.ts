@@ -2,6 +2,7 @@
  * Background Utils 단위 테스트
  */
 
+import { Buffer } from 'node:buffer';
 import { describe, it, expect } from 'vitest';
 import { isSupportedUrl, getPlatformName, generateFilename, sanitizeFilename, SUPPORTED_HOSTS } from '../../src/utils/background-utils';
 
@@ -162,6 +163,21 @@ describe('background-utils', () => {
     it('should sanitize title with special characters', () => {
       const filename = generateFilename('https://chatgpt.com/c/123', 'What is 2/3?');
       expect(filename).toBe('chatgpt_What is 2_3_.jsonl');
+    });
+
+    it('uses the first sentence when Gemini titles a conversation with the whole prompt', () => {
+      const opening = '아래가 내 커리어 관련해서 내가 정리한 부분이거든';
+      const title = opening + '? ``` # README ' + '포트폴리오 소개 '.repeat(100) + '```';
+      expect(generateFilename('https://gemini.google.com/app/789?hl=ko', title)).toBe(`gemini_${opening}.jsonl`);
+    });
+
+    it('bounds a long unpunctuated title using filesystem bytes without splitting Korean text or emoji', () => {
+      const cluster = '한👩🏽‍💻';
+      const filename = generateFilename('https://gemini.google.com/app/789', cluster.repeat(100));
+      const stem = filename.slice('gemini_'.length, -'.jsonl'.length);
+      expect(filename).toMatch(/^gemini_.+\.jsonl$/u);
+      expect(stem).toMatch(/^(한👩🏽‍💻)+한?$/u);
+      expect(Buffer.byteLength(filename.normalize('NFD'))).toBeLessThanOrEqual(200);
     });
 
     it('should fallback to timestamp when title is undefined', () => {

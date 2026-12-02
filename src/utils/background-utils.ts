@@ -1,3 +1,5 @@
+/// <reference lib="es2022.intl" />
+
 /**
  * Background Script Utility Functions
  * URL 검증, 플랫폼 추출, 파일명 생성 등의 유틸리티 함수
@@ -39,19 +41,45 @@ export function sanitizeFilename(name: string): string {
   return name.replace(/[/\\:*?"<>|]/g, '_');
 }
 
+// Leave room for Chrome's duplicate suffix. Count decomposed Unicode for macOS.
+const MAX_FILENAME_BYTES = 200;
+const JSONL_EXTENSION = '.jsonl';
+const filenameEncoder = new TextEncoder();
+
+function filenameBytes(value: string): number {
+  return filenameEncoder.encode(value.normalize('NFD')).length;
+}
+
+function compactFilenameTitle(title: string, budget: number): string {
+  const sanitized = sanitizeFilename(title);
+  if (filenameBytes(sanitized) <= budget) return sanitized;
+
+  const sentence = new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(title.trim()).containing(0);
+  const opening = sanitizeFilename((sentence?.segment ?? title).trim().replace(/[.!?。！？]+$/u, ''));
+  let compact = '';
+  let used = 0;
+  for (const { segment } of new Intl.Segmenter().segment(opening)) {
+    used += filenameBytes(segment);
+    if (used > budget) break;
+    compact += segment;
+  }
+  return compact.trimEnd();
+}
+
 /**
  * 파일명 생성 (platform_{title}.jsonl 또는 platform_timestamp.jsonl)
  */
 export function generateFilename(url: string, title?: string): string {
-  const platform = getPlatformName(url);
+  const prefix = `${getPlatformName(url)}_`;
 
   if (title) {
-    const sanitizedTitle = sanitizeFilename(title);
-    return `${platform}_${sanitizedTitle}.jsonl`;
+    const budget = MAX_FILENAME_BYTES - filenameBytes(prefix + JSONL_EXTENSION);
+    const stem = compactFilenameTitle(title, budget);
+    if (stem) return prefix + stem + JSONL_EXTENSION;
   }
 
   // Fallback to timestamp if no title
   const now = new Date();
   const timestamp = now.toISOString().replace(/[-:]/g, '').split('.')[0];
-  return `${platform}_${timestamp}.jsonl`;
+  return prefix + timestamp + JSONL_EXTENSION;
 }
