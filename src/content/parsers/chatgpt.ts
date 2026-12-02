@@ -24,6 +24,7 @@ import type { ScrollOptions } from '../scroller';
 import type { ProjectInfo, Conversation, ArtifactData } from './interface';
 import type { RichSources } from '../../chatgpt-rich-sources';
 import { inlineImages } from '../converter';
+import { waitForDom } from './dom-wait';
 import { DIL_SELECTOR, normalizeDil, captureDilHtml } from './chatgpt-dil';
 import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename } from './generated-files';
 
@@ -44,6 +45,10 @@ const TURN_TEST_ID_PATTERN = /^conversation-turn-(\d+)$/;
 
 /** The container of a prompt the page shows as typed (see extractBodyHtml) */
 const TYPED_PROMPT_SELECTOR = '.whitespace-pre-wrap';
+
+function isUndrawnRichAnswer(rich: Element): boolean {
+  return !rich.firstElementChild && !rich.textContent?.trim();
+}
 
 /**
  * ChatGPT platform parser
@@ -205,11 +210,14 @@ export class ChatGPTParser extends BaseParser {
     this.researchByTurn.clear();
 
     await super.loadAllMessages({
+      startFromBottom: true,
+      anchorWithinViewport: true,
       ...options,
       root: this.conversationRoot,
       isLoading: options.isLoading || (() => Array.from(this.getConversationRoot().querySelectorAll('[role="status"]'))
         .some(node => /이전 메시지 불러오는 중|loading (?:earlier|older|previous) messages/i.test(node.textContent || ''))),
       onStep: async () => {
+        await this.waitForVisibleAnswers();
         await this.snapshotMountedMessages();
         await options.onStep?.();
         this.getConversationRoot();
@@ -287,6 +295,32 @@ export class ChatGPTParser extends BaseParser {
   /** Return currently mounted, non-scaffold ChatGPT turns. */
   private getLiveMessageNodes(): HTMLElement[] {
     return super.getMessageNodes().filter((node) => this.hasExportableContent(node));
+  }
+
+  /** The search unit can mount before the rich answer has drawn into it. */
+  private async waitForVisibleAnswers(): Promise<void> {
+    const root = this.getConversationRoot();
+    if (!root.matches('.thread-scroll-container')) return;
+    const viewport = root.getBoundingClientRect();
+    if (!viewport.height) return;
+    const pending = this.getLiveMessageNodes().flatMap(node => {
+      const box = node.getBoundingClientRect();
+      return box.bottom >= viewport.top && box.top < viewport.bottom
+        ? Array.from(node.querySelectorAll(DIL_SELECTOR)).filter(isUndrawnRichAnswer)
+        : [];
+    });
+    if (pending.length) {
+      // A permanently undrawn answer is still captured and reported in readConversation.
+      await waitForDom(() => pending.every(rich => !rich.isConnected || !isUndrawnRichAnswer(rich)) || null)
+        .catch(() => undefined);
+    }
+  }
+
+  /** The current DOM places prompt attachments beside the user search unit. */
+  private attachmentScope(node: HTMLElement): HTMLElement {
+    const parent = node.parentElement;
+    return node.matches('[data-content-search-unit-key$=":user"]') && parent?.classList.contains('group/user-message')
+      ? parent : node;
   }
 
   /** Clone newly mounted turns before ChatGPT unmounts them again. */
@@ -378,7 +412,9 @@ export class ChatGPTParser extends BaseParser {
       // one stop, and that snapshot replaced the full one taken earlier.
       const length = this.visibleTextLength(node);
       if (this.collected.has(key) && length < this.snapshotLengths.get(key)!) continue;
-      const snapshot = node.cloneNode(true) as HTMLElement;
+      const scope = this.attachmentScope(node);
+      const snapshot = scope === node ? node.cloneNode(true) as HTMLElement
+        : (scope.cloneNode(true) as HTMLElement).children[Array.from(scope.children).indexOf(node)] as HTMLElement;
       // A generated blob URL can be revoked when its answer unmounts. Read its
       // bytes while mounted, before the scroll walk detaches this window.
       if (snapshot.querySelector('img[src^="blob:"]')) {
@@ -460,7 +496,7 @@ export class ChatGPTParser extends BaseParser {
       }
       const previous = this.collected.get(key);
       if (previous) this.undrawn.delete(previous);
-      if (richAnswers.some(rich => !rich.firstElementChild && !rich.textContent?.trim())) this.undrawn.add(snapshot);
+      if (richAnswers.some(isUndrawnRichAnswer)) this.undrawn.add(snapshot);
       this.collected.set(key, snapshot);
       this.snapshotLengths.set(key, length);
     }
@@ -556,7 +592,7 @@ export class ChatGPTParser extends BaseParser {
    * @protected
    */
   protected override extractContent(node: HTMLElement, role: 'user' | 'assistant'): string {
-    const parts = [role === 'user' ? this.extractAttachmentsHtml(node) : '', this.extractBodyHtml(node, role),
+    const parts = [role === 'user' ? this.extractAttachmentsHtml(this.attachmentScope(node)) : '', this.extractBodyHtml(node, role),
       ...Array.from(node.querySelectorAll('[data-export-generated-files]'), section => section.outerHTML)].filter(
       (part) => part !== ''
     );

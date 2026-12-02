@@ -1194,6 +1194,57 @@ describe('E2E: Export Flow', () => {
     } finally { page.off('request', intercept); await page.setRequestInterception(false); }
   }, 30000);
 
+  it.each([0, 650])('keeps a middle ChatGPT answer when the oldest turn stays mounted (draw delay %sms)', async (delay) => {
+    const url = 'https://chatgpt.com/c/undrawn-middle-fixture';
+    const root = `<!doctype html><html><head><meta charset="utf-8"><style>
+      .thread-scroll-container{height:400px;overflow-y:auto;position:relative;}
+      .history{height:1800px;position:relative;}
+      [data-turn-key]{position:absolute;height:150px;}
+      </style></head><body><main><div class="thread-scroll-container"><div class="history">
+      ${['first','middle','last'].map((key,index) => `<div data-turn-key="${key}" style="top:${index * 750}px">
+        <div data-content-search-unit-key="${key}:0:user"><div class="whitespace-pre-wrap">Prompt ${key}</div></div>
+        <div data-content-search-unit-key="${key}:2:assistant">
+          <div data-markdown-text-style="assistant-message"><div data-dil-response data-dil-message-id="${key}">${key === 'middle' ? '' : '<p>Answer '+key+'</p>'}</div></div>
+        </div>
+      </div>`).join('')}</div></div></main><script>
+        const scroller=document.querySelector('.thread-scroll-container');
+        const middle=document.querySelector('[data-turn-key="middle"]');
+        const body=middle.querySelector('[data-dil-response]');
+        let draw;
+        scroller.scrollTop=scroller.scrollHeight;
+        window.initialTop=scroller.scrollTop;
+        scroller.onscroll=()=>{
+          clearTimeout(draw);
+          const box=scroller.getBoundingClientRect();
+          const row=middle.getBoundingClientRect();
+          if(row.bottom>box.top&&row.top<box.bottom&&!body.textContent) {
+            draw=setTimeout(()=>{body.innerHTML='<p>Complete middle answer.</p><p>Its ending.</p>';},${delay});
+          }
+        };
+      </script></body></html>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: root });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url);
+      const response = await exportCurrentPage(browser, url);
+      expect(response.success, response.error).toBe(true);
+      const rows = response.data!.split('\n').map(row => JSON.parse(row));
+      expect(rows.filter(row => row.role === 'assistant').map(row => row.content.split('\n\n[Artifact:')[0])).toEqual([
+        'Answer first', 'Complete middle answer.\n\nIts ending.', 'Answer last',
+      ]);
+      expect(rows[0].warnings).toBeUndefined();
+      expect(await page.evaluate(() => document.querySelector('.thread-scroll-container')!.scrollTop))
+        .toBe(await page.evaluate(() => (window as any).initialTop));
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   it.each(['grok', 'gemini'] as const)('preserves original generated %s file bytes through the installed extension', async (platform) => {
     const isPdf = platform === 'gemini';
     const url = isPdf ? 'https://gemini.google.com/app/generated-pdf-fixture' : 'https://grok.com/c/regular-download-fixture';

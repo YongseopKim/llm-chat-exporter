@@ -50,6 +50,9 @@ export interface ScrollOptions {
   /** Reacquire a scroller replaced while a platform source drawer is opened. */
   recoverContainer?: boolean;
 
+  /** Anchor to a message intersecting the viewport when older turns stay mounted offscreen. */
+  anchorWithinViewport?: boolean;
+
   /**
    * Upper bound on how long a single scroll step may wait, in ms. Default: 400
    *
@@ -293,18 +296,24 @@ export function findScrollContainer(contentSelector?: string, root: ParentNode =
  * @returns Offset of the first matching element, or null when there is
  *   nothing to anchor to (no selector, or nothing mounted)
  */
-function topmostContentOffset(container: HTMLElement, contentSelector?: string): number | null {
+function topmostContentOffset(container: HTMLElement, contentSelector?: string, withinViewport = false): number | null {
   if (!contentSelector) {
     return null;
   }
 
-  const first = container.querySelector(contentSelector);
-  if (!first) {
+  const viewport = container.getBoundingClientRect();
+  if (withinViewport) {
+    for (const message of container.querySelectorAll(contentSelector)) {
+      const box = message.getBoundingClientRect();
+      if (box.bottom > viewport.top && box.top < viewport.bottom) {
+        return container.scrollTop + box.top - viewport.top;
+      }
+    }
     return null;
   }
 
-  const offset = first.getBoundingClientRect().top - container.getBoundingClientRect().top;
-  return container.scrollTop + offset;
+  const first = container.querySelector(contentSelector);
+  return first ? container.scrollTop + first.getBoundingClientRect().top - viewport.top : null;
 }
 
 /**
@@ -375,7 +384,7 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
       const previousTop = container.scrollTop;
       const previousHeight = container.scrollHeight;
       const pageSize = container.clientHeight || FALLBACK_STEP_PX;
-      const anchorTop = topmostContentOffset(container, contentSelector);
+      const anchorTop = topmostContentOffset(container, contentSelector, options.anchorWithinViewport);
       const from = anchorTop === null ? previousTop : Math.min(previousTop, anchorTop);
 
       container.scrollTop = Math.max(topBoundary(), from - pageSize * STEP_RATIO);

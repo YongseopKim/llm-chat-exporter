@@ -77,6 +77,23 @@ describe('ChatGPTParser - current ChatGPT DOM', () => {
     ]);
   });
 
+  it('keeps the pasted-text file when its card is next to an empty user search unit', async () => {
+    document.body.innerHTML = `<div data-turn-key="attached-prompt">
+      <h4 class="sr-only" data-conversation-role="user">You said:</h4>
+      <div class="group/user-message">
+        <span><button aria-label="붙여넣은 텍스트(1)(5).txt"></button></span>
+        <div data-content-search-unit-key="paired:0:user"></div>
+      </div>
+      <div data-content-search-unit-key="paired:2:assistant">
+        <div data-markdown-text-style="assistant-message"><p>Answer body</p><button aria-label="generated.pdf"></button></div>
+      </div>
+    </div>`;
+    const conversation = await new ChatGPTParser().readConversation();
+    const output = await buildJsonl(conversation.messages, { platform: 'chatgpt', url: window.location.href, exported_at: '2026-12-02' });
+    const rows = output.split('\n').map(row => JSON.parse(row));
+    expect(rows.filter(row => row.role === 'user').map(row => row.content)).toEqual(['[File: 붙여넣은 텍스트(1)(5).txt]']);
+  });
+
   it('preserves generated file names and warns when the page hides their download URLs', async () => {
     document.body.innerHTML = `<div data-turn-key="files"><div data-content-search-unit-key="t:2:assistant"><div data-markdown-text-style="assistant-message">Download the results.</div>
       <button aria-label="crypto_etf_backtest_partial_2024_2026.xlsx 미리보기 열기"></button>
