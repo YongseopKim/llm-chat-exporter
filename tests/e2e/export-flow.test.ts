@@ -1064,6 +1064,67 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
+  it('collects Claude documents across a virtualized transcript with no pagination buttons', async () => {
+    const ids = ['22222222-2222-4222-8222-222222222221', '22222222-2222-4222-8222-222222222222', '22222222-2222-4222-8222-222222222223'];
+    const api = getClaudeConversation() as { chat_messages: { content: unknown[] }[] };
+    api.chat_messages[1].content.push(...ids.flatMap((id, index) => [
+      { type: 'tool_use', id, name: 'mcp__Claude_Docs__batch', input: { container: { create: { name: `Document ${index + 1}` } } } },
+      { type: 'tool_result', tool_use_id: id, name: 'mcp__Claude_Docs__batch', content: [{ type: 'text', text: JSON.stringify({ created: { verdict: 'allow', minted: id, bound: true } }) }] },
+    ]));
+    const html = `<!doctype html><style>#history { height: 400px; overflow-y: auto } #spacer { height: 1200px; position: relative } [role=article] { position: absolute; height: 400px }</style>
+      <input id="original-focus"><div data-testid="chat-column-body"><div id="history"><div id="spacer"><div role="feed" aria-label="Chat messages"></div></div></div></div><div id="panel"></div>
+      <script>
+        document.cookie = 'lastActiveOrg=e2e-org; path=/';
+        const ids=${JSON.stringify(ids)};
+        const history=document.getElementById('history'), feed=document.querySelector('[role="feed"]');
+        let mounted=-1;
+        function render() {
+          const index=Math.min(2,Math.floor(history.scrollTop/400));
+          if(index===mounted) return;
+          mounted=index;
+          feed.innerHTML='<div role="article" aria-posinset="'+(index+1)+'" style="top:'+index*400+'px"><span role="button" tabindex="0" data-testid="frame-card-open" data-opens-artifact="/code/artifact/'+ids[index]+'" aria-label="View Document '+(index+1)+'">Document '+(index+1)+'</span></div>';
+          feed.querySelector('[role="button"]').onclick=()=>{
+            document.getElementById('panel').innerHTML='<section role="region" aria-label="Artifact panel: Document '+(index+1)+'"><iframe src="/code/artifact/'+ids[index]+'"></iframe><button aria-label="Close">Close</button></section>';
+            document.querySelector('[aria-label="Close"]').onclick=()=>document.getElementById('panel').replaceChildren();
+          };
+        }
+        history.addEventListener('scroll',render); history.scrollTop=400; render();
+        document.getElementById('original-focus').focus({preventScroll:true});
+      </script>`;
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      const url = new URL(request.url());
+      const artifact = ids.findIndex(id => url.pathname === `/code/artifact/${id}`);
+      const frame = ids.findIndex(id => url.hostname === `${id}.frame.claudeusercontent.com`);
+      if (request.url() === CLAUDE_URL) {
+        void request.respond({ status: 200, contentType: 'text/html', body: html });
+      } else if (url.origin === 'https://claude.ai' && url.pathname === CLAUDE_API_PATH) {
+        void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(api) });
+      } else if (artifact >= 0 && url.origin === 'https://claude.ai') {
+        void request.respond({ status: 200, contentType: 'text/html', body: `<iframe src="https://${ids[artifact]}.frame.claudeusercontent.com/"></iframe>` });
+      } else if (frame >= 0) {
+        void request.respond({ status: 200, contentType: 'text/html', body: `<iframe sandbox="allow-scripts" srcdoc="<div class='ProseMirror' role='textbox' aria-label='Document ${frame + 1}'><p>Full body ${frame + 1}</p></div>"></iframe>` });
+      } else { void request.abort(); }
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(CLAUDE_URL, { waitUntil: 'load' });
+      expect(await page.$eval('[data-testid="frame-card-open"]', card => card.textContent)).toBe('Document 2');
+      const response = await exportCurrentPage(browser, CLAUDE_URL);
+      expect(response.success, response.error).toBe(true);
+      const records = response.data!.split('\n').map(line => JSON.parse(line));
+      expect(records.filter(record => record._artifact).map(record => record.content).sort()).toEqual(['Full body 1', 'Full body 2', 'Full body 3']);
+      expect(records.filter(record => record.role)).toHaveLength(2);
+      expect(records[0].warnings.some((warning: string) => warning.includes('could not export document'))).toBe(false);
+      expect(await page.$eval('#history', el => el.scrollTop)).toBe(400);
+      expect(await page.$eval('#panel', el => el.childElementCount)).toBe(0);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe('original-focus');
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 60000);
+
   it.each([
     { title: 'Research report', label: 'Research report', heading: 'Original report' },
     {

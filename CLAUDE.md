@@ -929,6 +929,28 @@ replaced. Headless regressions cover these cases. The precise live transitions
 behind the latest failures were not observed, and these fixtures do not prove
 that a new live export has recovered every missing document.
 
+The subsequent 0.11.2 download still reported `"the document card is unavailable"`
+for eight documents, while saving five; its 135 message bodies matched the
+stored Claude export in order. Audit command:
+`python3 /private/tmp/verify-other-chat-parts.py`. The saved document set differed
+from the preceding download, so a larger saved count was not proof of recovery.
+The failed download is preserved under
+`samples/captured/2026-12-05/claude-parts/failed-0.11.2/`.
+
+Since 0.11.3, a history range mounted by focus is read before clicking that
+control again. If documents remain missing after pagination, walk the nested
+chat scroller in overlapping viewport steps and read cards at each stop. Scope
+the walk to `chat-column-body` and its feed articles; these selectors were
+checked against `samples/captured/2026-12-02/claude-2/page.dom.json`. Do not
+scroll an artifact editor or the sidebar. Message bodies still come from the
+API; unresolved documents retain individual warnings. Regression tests fail
+on 0.11.2 for a focus/click range skip and for documents exposed only by scroll.
+A headless extension test covers the scroll walk through nested document
+frames and restoration of scroll, focus and panel state. These are simulated
+transitions, not an observation of the failed live export. The existing Chrome
+plugin's live lookup was blocked by automatic approval review; a fresh live
+export is still needed before claiming that all missing documents are recovered.
+
 The user's requested direction, quoted verbatim: "너가 컨트롤 가능한 크기를 정하고 그 다음에 얘를 몇개로 나누고 그걸 파일 하나 단위로 뽑는거야."
 Apply bounded export output to every supported platform. The implementation
 uses one prompt and its next answer per unit, or one unpaired message, with a

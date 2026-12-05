@@ -45,6 +45,7 @@ import { reportHtml, sourceLinksHtml } from './report-html';
 import { isVisualizationCall, readClaudeVisualizations } from './claude-visualizations';
 import type { PageMessageCitations } from '../../claude-page-citations';
 import { generatedFiles, readGeneratedFile, downloadControl, fileCardDownload } from './generated-files';
+import { findScrollContainer, scrollToLoadAll, waitForStable } from '../scroller';
 
 const HOSTNAME = 'claude.ai';
 
@@ -589,11 +590,13 @@ export class ClaudeParser implements ChatParser {
     const failures = new Map<string, string>();
     const attempts = new Map<string, number>();
     const readMountedDocs = async () => {
+      assertConversation();
       for (const card of docCards()) {
         const id = docFrameId(card.getAttribute('data-opens-artifact'));
         if (id && !listedDocs.has(id)) listedDocs.set(id, artifactCardTitle(card) || id);
       }
       for (const [id] of listedDocs) {
+        assertConversation();
         if (docs.has(id) || (attempts.get(id) ?? 0) >= 2) continue;
         const card = docCards().find(candidate => docFrameId(candidate.getAttribute('data-opens-artifact')) === id);
         if (!card) continue;
@@ -604,6 +607,7 @@ export class ClaudeParser implements ChatParser {
           docs.set(id, artifact);
           failures.delete(id);
         } catch (error) { failures.set(id, (error as Error).message); }
+        assertConversation();
       }
     };
     // Message bodies come from the API, but document cards exist only in the
@@ -631,12 +635,37 @@ export class ClaudeParser implements ChatParser {
           const before = signature();
           control.focus({ preventScroll: true });
           if (!document.hasFocus() && control.isConnected) control.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          // Focus itself can mount a range. Read it before a second action
+          // advances the still-connected control to another range.
+          await waitForStable(control.closest('[role="feed"]') || control.parentElement || document.body, 50, 400);
+          assertConversation();
+          if (signature() !== before) {
+            await readMountedDocs();
+            continue;
+          }
           if (control.isConnected) control.click();
           try {
             await waitForDom(() => signature() !== before ? true : null, 10000);
           } catch { break; }
           assertConversation();
           await readMountedDocs();
+        }
+      }
+      if (docs.size < listedDocs.size) {
+        // Pagination exposes history endpoints, not every virtualized row
+        // between them. Walk the chat scroller as well, reading cards at each
+        // stop. Scope discovery to the transcript so a sidebar or document
+        // editor cannot become the scroll target.
+        const rows = '[role="feed"] [role="article"][aria-posinset]';
+        const root = document.querySelector<HTMLElement>('[data-testid="chat-column-body"]');
+        const scroller = root && findScrollContainer(rows, root);
+        if (scroller?.querySelector(rows)) {
+          await scrollToLoadAll({
+            root: root!, contentSelector: rows, startFromBottom: true,
+            anchorToContent: false, recoverContainer: true,
+            onStep: readMountedDocs,
+            onWarning: warning => warnings.push(`Claude: document history traversal was incomplete: ${warning}`),
+          });
         }
       }
       await readMountedDocs();

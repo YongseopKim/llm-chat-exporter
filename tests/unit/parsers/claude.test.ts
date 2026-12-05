@@ -613,6 +613,55 @@ describe('ClaudeParser', () => {
       }
     });
 
+    it.each(['focus then click', 'scroll without pagination'])('collects documents between history endpoints: %s', async mode => {
+      const ids = ['22222222-2222-4222-8222-222222222221', '22222222-2222-4222-8222-222222222222', '22222222-2222-4222-8222-222222222223'];
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'h0', index: 0, content: [text('Write documents')] }),
+        message({ uuid: 'a1', index: 1, sender: 'assistant', parent_message_uuid: 'h0', content: ids.flatMap((id, index) => [
+          { type: 'tool_use', id, name: 'mcp__Claude_Docs__batch', input: { container: { create: { name: `Document ${index + 1}` } } } },
+          { type: 'tool_result', tool_use_id: id, name: 'mcp__Claude_Docs__batch', content: [{ type: 'text', text: JSON.stringify({ created: { verdict: 'allow', minted: id, bound: true } }) }] },
+        ]) }),
+      ] }) } });
+      document.body.innerHTML = '<input id="original-focus"><div data-testid="chat-column-body"><div id="history" style="overflow-y:auto"><div role="feed" aria-label="Chat messages"></div></div></div>';
+      const history = document.getElementById('history')!;
+      const feed = history.querySelector('[role="feed"]')!;
+      const originalFocus = document.getElementById('original-focus')!;
+      originalFocus.focus();
+      const mount = (index: number) => {
+        feed.innerHTML = `<div role="article" aria-posinset="${index + 1}"><span role="button" tabindex="0" data-testid="frame-card-open" data-opens-artifact="/code/artifact/${ids[index]}" aria-label="View Document ${index + 1}"></span></div>`;
+        feed.querySelector<HTMLElement>('[data-testid="frame-card-open"]')!.onclick = () => {
+          document.querySelector('[role="region"]')?.remove();
+          document.body.insertAdjacentHTML('beforeend', `<section role="region" aria-label="Artifact panel: Document ${index + 1}"><iframe src="/code/artifact/${ids[index]}"></iframe><button aria-label="Close"></button></section>`);
+          document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.onclick = () => document.querySelector('[role="region"]')!.remove();
+        };
+      };
+      let top = 600;
+      if (mode === 'focus then click') {
+        mount(2);
+        history.insertAdjacentHTML('beforeend', '<button tabindex="-1">Load earlier messages</button>');
+        const earlier = history.querySelector<HTMLButtonElement>('button')!;
+        // Exercise a control that survives focus and advances again on click;
+        // the range loaded by focus must be read before the second action.
+        earlier.onfocus = () => mount(1);
+        earlier.onclick = () => { mount(0); earlier.remove(); };
+      } else {
+        Object.defineProperties(history, {
+          clientHeight: { get: () => 600 }, scrollHeight: { get: () => 1800 },
+          scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(1200, value)); mount(Math.min(2, Math.floor(top / 600))); } },
+        });
+        mount(1);
+      }
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async request => ({ success: true, html: `<p>Body ${ids.indexOf(request.artifactId) + 1}</p>` }));
+
+      const result = await parser.readConversation();
+
+      expect(result.artifacts.map(artifact => artifact.content).sort()).toEqual(['Body 1', 'Body 2', 'Body 3']);
+      expect(result.warnings.some(warning => warning.includes('could not export document'))).toBe(false);
+      expect(result.messages).toHaveLength(2);
+      expect(document.activeElement).toBe(originalFocus);
+      if (mode === 'scroll without pagination') expect(top).toBe(600);
+    });
+
     it('exports each listed document even when the page reuses its card for another document', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       const ids = ['22222222-2222-4222-8222-222222222221', '22222222-2222-4222-8222-222222222222'];
