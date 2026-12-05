@@ -74,6 +74,34 @@ function docFrameId(address: string | null | undefined): string | undefined {
   }
 }
 
+/**
+ * Claude Docs documents the conversation created, by ID, with their names
+ *
+ * Measured 2026-12-05: each `<connector>__Claude_Docs__batch` call that made a
+ * document returns text starting with JSON that holds
+ * `"created":{"verdict":"allow","minted":"<uuid>","bound":true}`, and the call's
+ * input names it in `container.create.name`. The page's card list is not
+ * enough on its own: an export once left 4 of 13 documents out with no trace.
+ */
+function createdClaudeDocs(branch: ApiMessage[]): Map<string, string> {
+  const docs = new Map<string, string>();
+  for (const message of branch) {
+    const calls = new Map((message.content ?? [])
+      .filter(block => block.type === 'tool_use' && block.id)
+      .map(block => [block.id as string, block]));
+    for (const block of message.content ?? []) {
+      if (block.type !== 'tool_result' || block.is_error || !/Claude_Docs__batch$/.test(block.name ?? '')) continue;
+      const output = resultText(block);
+      const id = output.match(/"created":\{[^{}]*"minted":"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"/i)?.[1];
+      if (!id || docs.has(id)) continue;
+      const container = calls.get(block.tool_use_id ?? '')?.input?.container as { create?: { name?: unknown } } | undefined;
+      const name = container?.create?.name;
+      docs.set(id, typeof name === 'string' && name.trim() ? name.trim() : id);
+    }
+  }
+  return docs;
+}
+
 function artifactCardTitle(card: Element): string | undefined {
   return card.getAttribute('aria-label')?.replace(/^View /, '').trim()
     || card.querySelector(':scope > span.truncate')?.textContent?.trim();
@@ -543,18 +571,24 @@ export class ClaudeParser implements ChatParser {
     // Claude Docs can show the same document card again in a comment reply.
     // The card URL identifies it even if two different documents share a title.
     const docs: ArtifactData[] = [];
-    const seenDocs = new Set<string>();
     const docCards = () => [
       ...document.querySelectorAll<HTMLElement>(`${DOC_CARD}[data-opens-artifact]`),
       ...document.querySelectorAll<HTMLElement>(ACTIVITY_DOC_CARD),
     ];
-    for (const original of docCards()) {
-      const id = docFrameId(original.getAttribute('data-opens-artifact'));
-      if (!id || seenDocs.has(id)) continue;
-      seenDocs.add(id);
+    // The list is taken once, as IDs: switching panels can remount the cards
+    // or reuse a card's element for another document, so an element read
+    // later need not still name the document it named here.
+    const listedDocs = new Map<string, string>();
+    for (const card of docCards()) {
+      const id = docFrameId(card.getAttribute('data-opens-artifact'));
+      if (id && !listedDocs.has(id)) listedDocs.set(id, artifactCardTitle(card) || id);
+    }
+    for (const [id, name] of createdClaudeDocs(branch)) {
+      if (!listedDocs.has(id)) listedDocs.set(id, name);
+    }
+    for (const [id, listedTitle] of listedDocs) {
       try {
-        // Switching panels can remount the remaining cards.
-        const card = original.isConnected ? original : docCards().find(candidate =>
+        const card = docCards().find(candidate =>
           docFrameId(candidate.getAttribute('data-opens-artifact')) === id);
         if (!card) throw new Error('the document card is unavailable');
         const documentArtifact = await this.readRenderedDocument(undefined, card);
@@ -564,8 +598,7 @@ export class ClaudeParser implements ChatParser {
           ? `Claude: "${documentArtifact.title}" was exported as a static HTML snapshot of its current view.`
           : `Claude: "${documentArtifact.title}" was exported as rendered Markdown.`);
       } catch (error) {
-        const title = artifactCardTitle(original) || id;
-        warnings.push(`Claude: could not export document "${title}": ${(error as Error).message}`);
+        warnings.push(`Claude: could not export document "${listedTitle}": ${(error as Error).message}`);
       }
     }
 

@@ -568,6 +568,68 @@ describe('ClaudeParser', () => {
       expect(activity.hasAttribute('inert')).toBe(true);
     });
 
+    // Measured 2026-12-05: an export of a 13-document conversation held 8
+    // documents and warned about 1; the other 4 left no trace. The conversation
+    // API names every document the conversation created, so each one is
+    // exported or warned about even when the page shows no card for it.
+    it('warns about a Claude Docs document the conversation created but the page shows no card for', async () => {
+      const id = '22222222-2222-4222-8222-222222222224';
+      // The measured result text: JSON, then guidance for the model
+      const created = `{"verdict":"allow","acks":[{"verdict":"allow","minted":"cafe79eb-58b7"}],"created":{"verdict":"allow","minted":"${id}","bound":true},"frame":{"slug":"${id}","url":"https://claude.ai/artifact/AbCdEf","artifactUrl":"https://claude.ai/artifact/AbCdEf"}}\n\nOpen the doc right after its birth.`;
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({
+        chat_messages: [
+          message({ uuid: 'h0', index: 0, content: [text('Write my ledger')] }),
+          message({
+            uuid: 'a1', index: 1, sender: 'assistant', parent_message_uuid: 'h0',
+            content: [
+              { type: 'tool_use', id: 'toolu_1', name: 'mcp__Claude_Docs__batch', input: { container: { kind: 'project', create: { name: 'Career ledger', doc: { markdown: '# Career ledger' } } }, batch: [] } },
+              { type: 'tool_result', tool_use_id: 'toolu_1', name: 'mcp__Claude_Docs__batch', is_error: false, content: [{ type: 'text', text: created }] },
+              text('The ledger is up.'),
+            ],
+          }),
+        ],
+      }) } });
+
+      const result = await parser.readConversation();
+
+      expect(result.artifacts).toEqual([]);
+      expect(result.warnings).toContain('Claude: could not export document "Career ledger": the document card is unavailable');
+    });
+
+    it('exports each listed document even when the page reuses its card for another document', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+      const ids = ['22222222-2222-4222-8222-222222222221', '22222222-2222-4222-8222-222222222222'];
+      const card = (id: string, title: string) => `<button data-opens-artifact="/code/artifact/${id}"><span><span data-artifact-mark="document"></span></span><span class="truncate">${title}</span><span>Claude Docs</span></button>`;
+      document.body.innerHTML = `<aside data-testid="activity-panel"><div data-tab-section>${card(ids[0], 'Document 1')}${card(ids[1], 'Document 2')}</div></aside>
+        <div role="region" aria-label="Artifact panel: Document 1"><iframe src="/code/artifact/${ids[0]}"></iframe></div>`;
+      const panel = document.querySelector('[role="region"]')!;
+      const section = document.querySelector('[data-tab-section]')!;
+      const open = (button: Element) => {
+        const id = button.getAttribute('data-opens-artifact')!.split('/').pop()!;
+        panel.setAttribute('aria-label', `Artifact panel: ${button.querySelector('.truncate')!.textContent}`);
+        panel.querySelector('iframe')!.setAttribute('src', `/code/artifact/${id}`);
+      };
+      section.addEventListener('click', event => {
+        const button = (event.target as Element).closest('button');
+        if (button) open(button);
+      });
+      vi.mocked(chrome.runtime.sendMessage).mockImplementation(async (request) => {
+        if (request.artifactId === ids[0]) {
+          // The list re-renders in place: the second card's element now
+          // shows the first document, and a new element shows the second.
+          const second = section.querySelectorAll('button')[1];
+          second.setAttribute('data-opens-artifact', `/code/artifact/${ids[0]}`);
+          second.querySelector('.truncate')!.textContent = 'Document 1';
+          section.insertAdjacentHTML('beforeend', card(ids[1], 'Document 2'));
+        }
+        return { success: true, html: `<p>Body ${ids.indexOf(request.artifactId) + 1}</p>` };
+      });
+
+      const result = await parser.readConversation();
+
+      expect(result.artifacts.map(artifact => artifact.content)).toEqual(['Body 1', 'Body 2']);
+    });
+
     it('keeps a Dashboard frame as HTML rather than flattening its chart into Markdown', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
       document.body.innerHTML = `<button data-testid="frame-card-open" aria-label="View Crypto backtest"></button>
