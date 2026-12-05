@@ -317,10 +317,12 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 
 - **Live browser work**: Use a browser-scoped connection to Google Chrome for
   live-site checks and export verification. Do not use desktop-wide computer
-  use or native Chrome window automation. If the connection fails, diagnose
-  the error, recover the browser connection, and retry the original task in
-  Chrome. Keep working on the connection until it works or a specific blocker
-  requires user action. Report that blocker and resume after it is cleared.
+  use or native Chrome window automation. Read-only inspection of native
+  Chrome windows is also prohibited, including window titles, screenshots,
+  and accessibility trees. If the connection fails, diagnose the error, recover
+  the browser connection, and retry the original task in Chrome. Keep working
+  on the connection until it works or a specific blocker requires user action.
+  Report that blocker and resume after it is cleared.
 - **Browser**: Chrome desktop only (Manifest V3)
 - **Platforms**: `chatgpt.com`, `claude.ai`, `gemini.google.com`, `grok.com`
 - **Scope**: Single conversation per export (no batch/history export)
