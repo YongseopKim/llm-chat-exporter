@@ -570,7 +570,7 @@ export class ClaudeParser implements ChatParser {
 
     // Claude Docs can show the same document card again in a comment reply.
     // The card URL identifies it even if two different documents share a title.
-    const docs: ArtifactData[] = [];
+    const docs = new Map<string, ArtifactData>();
     const docCards = () => [
       ...document.querySelectorAll<HTMLElement>(`${DOC_CARD}[data-opens-artifact]`),
       ...document.querySelectorAll<HTMLElement>(ACTIVITY_DOC_CARD),
@@ -586,20 +586,72 @@ export class ClaudeParser implements ChatParser {
     for (const [id, name] of createdClaudeDocs(branch)) {
       if (!listedDocs.has(id)) listedDocs.set(id, name);
     }
-    for (const [id, listedTitle] of listedDocs) {
-      try {
-        const card = docCards().find(candidate =>
-          docFrameId(candidate.getAttribute('data-opens-artifact')) === id);
-        if (!card) throw new Error('the document card is unavailable');
-        const documentArtifact = await this.readRenderedDocument(undefined, card);
-        if (!documentArtifact) throw new Error('the document was empty');
-        docs.push(documentArtifact);
-        warnings.push(documentArtifact.title.endsWith('.html')
-          ? `Claude: "${documentArtifact.title}" was exported as a static HTML snapshot of its current view.`
-          : `Claude: "${documentArtifact.title}" was exported as rendered Markdown.`);
-      } catch (error) {
-        warnings.push(`Claude: could not export document "${listedTitle}": ${(error as Error).message}`);
+    const failures = new Map<string, string>();
+    const attempts = new Map<string, number>();
+    const readMountedDocs = async () => {
+      for (const card of docCards()) {
+        const id = docFrameId(card.getAttribute('data-opens-artifact'));
+        if (id && !listedDocs.has(id)) listedDocs.set(id, artifactCardTitle(card) || id);
       }
+      for (const [id] of listedDocs) {
+        if (docs.has(id) || (attempts.get(id) ?? 0) >= 2) continue;
+        const card = docCards().find(candidate => docFrameId(candidate.getAttribute('data-opens-artifact')) === id);
+        if (!card) continue;
+        attempts.set(id, (attempts.get(id) ?? 0) + 1);
+        try {
+          const artifact = await this.readRenderedDocument(undefined, card);
+          if (!artifact) throw new Error('the document was empty');
+          docs.set(id, artifact);
+          failures.delete(id);
+        } catch (error) { failures.set(id, (error as Error).message); }
+      }
+    };
+    // Message bodies come from the API, but document cards exist only in the
+    // mounted history. Read each range before pagination unmounts it again.
+    const location = document.location.origin + document.location.pathname;
+    const assertConversation = () => {
+      if (document.location.origin + document.location.pathname !== location) throw new Error('Claude: the conversation changed during document export.');
+    };
+    const focus = document.activeElement as HTMLElement | null;
+    const scrolls = Array.from(document.querySelectorAll<HTMLElement>('div'))
+      .filter(el => el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))
+      .map(el => ({ el, top: el.scrollTop }));
+    const signature = () => JSON.stringify([
+      Array.from(document.querySelectorAll('[role="article"][aria-posinset]'), el => el.getAttribute('aria-posinset')),
+      docCards().map(card => card.getAttribute('data-opens-artifact')),
+    ]);
+    try {
+      await readMountedDocs();
+      for (const direction of ['earlier', 'later']) {
+        for (let step = 0; docs.size < listedDocs.size && step < 100; step++) {
+          assertConversation();
+          const control = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(button =>
+            button.textContent?.trim() === `Load ${direction} messages` && !button.disabled);
+          if (!control) break;
+          const before = signature();
+          control.focus({ preventScroll: true });
+          if (!document.hasFocus() && control.isConnected) control.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          if (control.isConnected) control.click();
+          try {
+            await waitForDom(() => signature() !== before ? true : null, 10000);
+          } catch { break; }
+          assertConversation();
+          await readMountedDocs();
+        }
+      }
+      await readMountedDocs();
+    } finally {
+      if (document.location.origin + document.location.pathname === location) {
+        if (focus?.isConnected) focus.focus({ preventScroll: true });
+        for (const { el, top } of scrolls) if (el.isConnected) el.scrollTop = top;
+      }
+    }
+    for (const [id, title] of listedDocs) {
+      const artifact = docs.get(id);
+      if (artifact) warnings.push(artifact.title.endsWith('.html')
+        ? `Claude: "${artifact.title}" was exported as a static HTML snapshot of its current view.`
+        : `Claude: "${artifact.title}" was exported as rendered Markdown.`);
+      else warnings.push(`Claude: could not export document "${title}": ${failures.get(id) || 'the document card is unavailable'}`);
     }
 
     const uploaded = new Set(branch.filter(message => message.sender === 'human')
@@ -633,7 +685,7 @@ export class ClaudeParser implements ChatParser {
       artifacts: [
         ...visualizations.artifacts,
         ...generated,
-        ...docs,
+        ...Array.from(listedDocs.keys()).flatMap(id => docs.has(id) ? [docs.get(id)!] : []),
         ...(artifact ? [artifact] : []),
         ...(dashboard && dashboard !== artifact ? [dashboard] : []),
         ...(await this.readProjectFiles(org, conversation.project_uuid, projectFiles, warnings)),

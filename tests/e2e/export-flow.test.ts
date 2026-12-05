@@ -1075,13 +1075,20 @@ describe('E2E: Export Flow', () => {
     { title: 'SVG report', label: 'SVG report', heading: 'SVG report', diagram: true },
     { title: 'Tabbed document', label: 'Overview', heading: 'Tabbed document', tabs: true },
     { title: 'Tabbed document in the narrow viewer', label: 'Overview', heading: 'Tabbed document in the narrow viewer', tabs: true, tabRail: true },
+    { title: 'Tabbed document with host controls', label: 'Overview', heading: 'Tabbed document with host controls', tabs: true, tabRail: true, hostRail: true },
   ])('exports Claude Docs from nested sandboxed frames: $title', async (testCase) => {
     const { title, label, heading } = testCase;
     const diagram = 'diagram' in testCase && testCase.diagram;
     const tabs = 'tabs' in testCase && testCase.tabs;
     const tabRail = 'tabRail' in testCase && testCase.tabRail;
+    const hostRail = 'hostRail' in testCase && testCase.hostRail;
     const artifactId = '22222222-2222-4222-8222-222222222222';
-    const frameUrl = `https://${artifactId}.frame.claudeusercontent.com/`;
+    const frameUrl = `https://${artifactId}.${hostRail ? 'docs.' : ''}frame.claudeusercontent.com/`;
+    const hostControls = hostRail ? `<button data-testid="frame-page-control-rail" aria-expanded="false" aria-haspopup="dialog" aria-label="Overview, Tabs">Overview</button><script>
+      const rail=document.querySelector('[data-testid="frame-page-control-rail"]');
+      rail.onclick=()=>{const expanded=rail.getAttribute('aria-expanded')!=='true';rail.setAttribute('aria-expanded',String(expanded));rail.closest('[role="region"]').querySelector('iframe').contentWindow.postMessage({type:'hostrail',expanded},'https://claude.ai');};
+      addEventListener('message',e=>{if(e.origin===${JSON.stringify(new URL(frameUrl).origin)} && e.data.type==='railstate'){rail.setAttribute('aria-expanded',String(e.data.expanded));rail.setAttribute('aria-label',e.data.label+', Tabs');}});
+    </script>` : '';
     const widget = diagram ? '<style>:root{--diagram-fill:rgb(232,218,255);--diagram-axis:rgb(50,40,60)}</style><div data-lfile-widget="diagram" data-lfile-widget-state="live"><svg viewBox="0 0 760 316" role="img" aria-label="Ledger stages"><defs><marker id="ledger-arrow"><path d="M0 0L10 5L0 10z" fill="var(--diagram-axis)"/></marker></defs><rect x="24" y="40" width="200" height="80" fill="var(--diagram-fill)"/><text x="30" y="70" fill="var(--diagram-axis)">Single administrator</text><path d="M240 98H264" stroke="var(--diagram-axis)" marker-end="url(#ledger-arrow)"/></svg></div><p>Ledger structure: six stages</p>' : '';
     const placeholder = '<div data-lfile-embed="node/diagram" role="figure" aria-label="Widget"><div data-lfile-embed-body></div><div data-lfile-embed-caption>Ledger structure: six stages</div></div>';
     const body = `<div class="tiptap ProseMirror" role="textbox" aria-label="${label}" contenteditable="true"><h1>${heading}</h1>${diagram ? placeholder : ''}<p>Complete ending.</p><table><tr><th>Source</th></tr><tr><td><a href="https://example.org/report">Evidence</a></td></tr></table></div>`;
@@ -1089,9 +1096,9 @@ describe('E2E: Export Flow', () => {
     const intercept = (request: HTTPRequest) => {
       const url = new URL(request.url());
       if (request.isNavigationRequest() && request.url() === CLAUDE_URL) {
-        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: getClaudeHtml().replace('</body>', `<button data-testid="frame-card-open" aria-label="View ${title}"></button><div role="region" aria-label="Artifact panel: ${title}"><iframe title="${title}" src="/code/artifact/${artifactId}"></iframe></div></body>`) });
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: getClaudeHtml().replace('</body>', `<button data-testid="frame-card-open" aria-label="View ${title}"></button><div role="region" aria-label="Artifact panel: ${title}"><iframe title="${title}" src="/code/artifact/${artifactId}"></iframe>${hostControls}</div></body>`) });
       } else if (request.isNavigationRequest() && url.pathname === `/code/artifact/${artifactId}`) {
-        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: `<iframe id="frame-content" src="${frameUrl}"></iframe>` });
+        void request.respond({ status: 200, contentType: 'text/html; charset=utf-8', body: `<iframe id="frame-content" src="${frameUrl}"></iframe>${hostRail ? `<script>addEventListener('message',e=>{if(e.origin==='https://claude.ai' && e.data.type==='hostrail')document.querySelector('iframe').contentWindow.postMessage(e.data,${JSON.stringify(new URL(frameUrl).origin)});});</script>` : ''}` });
       } else if (request.isNavigationRequest() && request.url() === frameUrl) {
         // Claude Docs renders the editor at runtime, not in the srcdoc HTML.
         // A cold-open document exposes the embed caption before creating the
@@ -1111,12 +1118,15 @@ describe('E2E: Export Flow', () => {
           const toggle=document.querySelector('[role="toolbar"] button');
           const panel=document.getElementById('tab-panel') || document.querySelector('[role="tree"]');
           const rows=[...panel.querySelectorAll('[role="treeitem"]')];
-          toggle.onclick=()=>{
+          const togglePanel=()=>{
             panel.hidden=!panel.hidden;
             toggle.setAttribute('aria-expanded',String(!panel.hidden));
             if(panel.id && !panel.hidden) toggle.setAttribute('aria-controls', panel.id);
             else toggle.removeAttribute('aria-controls');
+            if (${!!hostRail}) top.postMessage({type:'railstate',expanded:!panel.hidden,label:rows.find(r=>r.tabIndex===0).getAttribute('aria-label')},'https://claude.ai');
           };
+          toggle.onclick=()=>{if(!${!!hostRail})togglePanel();};
+          if(${!!hostRail})addEventListener('message',e=>{if(e.origin==='https://claude.ai' && e.data.type==='hostrail' && e.data.expanded===panel.hidden)togglePanel();});
           const first=${JSON.stringify(srcdoc).replace(/<\//g, '<\\/')};
           const second='<div class="ProseMirror" role="textbox" aria-label="Details"><p>Full second tab.</p></div>';
           const third='<div class="ProseMirror" role="textbox" aria-label="Summary"><p>Full third tab.</p></div>';
@@ -1125,7 +1135,7 @@ describe('E2E: Export Flow', () => {
             rows.forEach((r,j)=>r.tabIndex=i===j?0:-1);
             const iframe=document.querySelector('iframe');
             if(i===1)iframe.srcdoc=${JSON.stringify(body.replace('aria-label="Overview"', 'aria-label="Details"'))};
-            setTimeout(()=>{iframe.srcdoc=bodies[i]; if(panel.id && !panel.hidden) toggle.click();},320);
+            setTimeout(()=>{iframe.srcdoc=bodies[i]; if(panel.id && !panel.hidden) togglePanel();},320);
           });
         </script>`;
         const picture = `<iframe data-testid="lfile-snapshot-view" aria-label="Document (picture)" sandbox="allow-scripts"
@@ -1160,6 +1170,7 @@ describe('E2E: Export Flow', () => {
         const navigation = page.frames().find(frame => frame.url() === frameUrl)!;
         expect(await navigation.$eval(`${tabRail ? '#tab-panel ' : ''}[role="treeitem"][tabindex="0"]`, row => row.getAttribute('aria-label'))).toBe('Overview');
         expect(await navigation.$eval('[role="toolbar"] button', button => button.getAttribute('aria-expanded'))).toBe('false');
+        if (hostRail) expect(await page.$eval('[data-testid="frame-page-control-rail"]', button => button.getAttribute('aria-expanded'))).toBe('false');
       }
       if (diagram) {
         const encoded = artifact.content.match(/!\[Ledger stages\]\(data:image\/svg\+xml,([^\s]+)\)/)?.[1];
@@ -1637,7 +1648,7 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
-  it.each(['native-event', 'viewer-data'])('opens a collapsed Gemini file card and collects the original PDF from its cross-origin preview (%s)', async (source) => {
+  it.each(['native-event', 'viewer-data', 'delayed-toolbar'])('opens a collapsed Gemini file card and collects the original PDF from its cross-origin preview (%s)', async (source) => {
     const url = 'https://gemini.google.com/app/collapsed-pdf-fixture';
     const origin = `https://${'3a'.repeat(25)}-h1029127910.scf.usercontent.goog`;
     const shim = `${origin}/gemini-code-immersive/shim.html?origin=https%3A%2F%2Fgemini.google.com`;
@@ -1669,6 +1680,11 @@ describe('E2E: Export Flow', () => {
           const b = event.target.closest('button'); if (!b) return;
           if (b.closest('.open-button')) {
             host.innerHTML = ${JSON.stringify(preview)};
+            if (${source === 'delayed-toolbar'}) {
+              const exportButton=host.querySelector('[aria-haspopup]');
+              exportButton.setAttribute('aria-disabled','true');
+              setTimeout(()=>exportButton.setAttribute('aria-disabled','false'),350);
+            }
             const frame = host.querySelector('iframe'); let sent = false;
             frame.onload = () => {
               if (sent) return; sent = true;

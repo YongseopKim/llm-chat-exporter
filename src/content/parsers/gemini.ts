@@ -156,28 +156,31 @@ function readVisualFrame(host: Element | null, timing: VisualTiming): Promise<{ 
 }
 
 /** Open only this preview's export menu and read its local PDF option. */
-async function readPdf(preview: Element, title: string): Promise<ArtifactData> {
-  const trigger = preview.querySelector<HTMLButtonElement>('button[aria-haspopup][aria-controls]');
-  if (!trigger || !trigger.isConnected || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') {
-    throw new Error('its export menu is unavailable');
-  }
-  const doc = preview.ownerDocument;
+async function readPdf(card: Element, title: string): Promise<ArtifactData> {
+  // The preview mounts before its toolbar, and aria-controls can appear only
+  // after opening. Reacquire the toolbar if Gemini replaces the preview.
+  const trigger = () => card.querySelector<HTMLButtonElement>('generated-pdf-preview button[aria-haspopup]');
+  const ready = await waitForDom(() => {
+    const button = trigger();
+    return button?.isConnected && !button.disabled && button.getAttribute('aria-disabled') !== 'true' ? button : null;
+  }, 10000).catch(() => { throw new Error('its export menu is unavailable'); });
+  const doc = card.ownerDocument;
   const focus = doc.activeElement as HTMLElement | null;
-  const isOpen = () => trigger.getAttribute('aria-expanded') === 'true';
-  const menu = () => doc.getElementById(trigger.getAttribute('aria-controls') || '');
+  const isOpen = () => trigger()?.getAttribute('aria-expanded') === 'true';
+  const menu = () => doc.getElementById(trigger()?.getAttribute('aria-controls') || '');
   const wasOpen = isOpen();
   try {
-    if (!wasOpen) trigger.click();
+    if (!wasOpen) ready.click();
     const control = await waitForDom(() => isOpen()
       ? menu()?.querySelector<HTMLElement>('gem-menu-item[role="menuitem"][value="download_pdf"]:not([aria-disabled="true"])') ?? null
-      : null
+      : null, 10000
     ).catch(() => { throw new Error('its export menu did not show a PDF download'); });
     return await readGeneratedFile({ title, control }, 'Gemini');
   } finally {
     if (!wasOpen && isOpen()) {
       menu()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    } else if (wasOpen && !isOpen() && trigger.isConnected) {
-      trigger.click();
+    } else if (wasOpen && !isOpen() && trigger()?.isConnected) {
+      trigger()!.click();
     }
     if (focus?.isConnected) focus.focus({ preventScroll: true });
   }
@@ -271,8 +274,7 @@ export class GeminiParser extends BaseParser {
         const focus = file.card.ownerDocument.activeElement as HTMLElement | null;
         try {
           open?.click();
-          const preview = await waitForDom(() => file.card.querySelector('generated-pdf-preview'));
-          const artifact = await readPdf(preview, file.title);
+          const artifact = await readPdf(file.card, file.title);
           (conversation.artifacts ??= []).push(artifact);
           marker.textContent = `[Artifact: ${artifact.title}]`;
         } catch (error) {

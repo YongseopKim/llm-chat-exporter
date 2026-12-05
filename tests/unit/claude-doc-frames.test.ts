@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectClaudeDoc, readClaudeDocFrame } from '../../src/claude-doc-frames';
+import { JSDOM } from 'jsdom';
 import { htmlToMarkdown } from '../../src/content/converter';
 import { reportHtml } from '../../src/content/parsers/report-html';
 
@@ -12,9 +13,21 @@ afterEach(() => {
   else delete (document.location as any).ancestorOrigins;
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('Claude Docs frame acquisition', () => {
+  it('opens the host tab rail only for the matching artifact panel', () => {
+    const doc = new JSDOM(`<section role="region" aria-label="Artifact panel: Report">
+      <button data-testid="frame-page-control-rail" aria-haspopup="dialog" aria-expanded="false" aria-label="Overview, Tabs"></button>
+      <iframe src="/code/artifact/${id}"></iframe></section>`, { url: 'https://claude.ai/chat/test' }).window.document;
+    vi.stubGlobal('document', doc);
+    const button = doc.querySelector('button')!;
+    button.onclick = () => button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+    expect(readClaudeDocFrame('33333333-3333-4333-8333-333333333333', 'Report', { expanded: true })).toBeNull();
+    expect(readClaudeDocFrame(id, 'Report', { expanded: true })).toEqual({ hostRail: true, expanded: true, label: 'Overview' });
+    expect(readClaudeDocFrame(id, 'Report', { expanded: false })).toEqual({ hostRail: true, expanded: false, label: 'Overview' });
+  });
   it('waits for a widget embed before its runtime widget element exists', () => {
     Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.frame.claudeusercontent.com`] });
     document.body.innerHTML = `<div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1>

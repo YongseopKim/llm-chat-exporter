@@ -527,7 +527,7 @@ describe('ClaudeParser', () => {
       expect(result.artifacts.map(artifact => artifact.content)).toEqual(['Resume body', 'Portfolio body']);
       expect(result.warnings).toContainEqual(expect.stringContaining('Document inaccessible'));
       expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.filter(([request]) => request.type === 'READ_CLAUDE_DOC')
-        .map(([request]) => request.artifactId)).toEqual([resume, unavailable, portfolio]);
+        .map(([request]) => request.artifactId)).toEqual([resume, unavailable, portfolio, unavailable]);
       expect(panel.querySelector('iframe')!.getAttribute('src')).toBe(`/code/artifact/${portfolio}`);
     });
 
@@ -572,7 +572,7 @@ describe('ClaudeParser', () => {
     // documents and warned about 1; the other 4 left no trace. The conversation
     // API names every document the conversation created, so each one is
     // exported or warned about even when the page shows no card for it.
-    it('warns about a Claude Docs document the conversation created but the page shows no card for', async () => {
+    it.each([false, true])('accounts for a Claude Docs card absent from the mounted history (loadable=%s)', async loadable => {
       const id = '22222222-2222-4222-8222-222222222224';
       // The measured result text: JSON, then guidance for the model
       const created = `{"verdict":"allow","acks":[{"verdict":"allow","minted":"cafe79eb-58b7"}],"created":{"verdict":"allow","minted":"${id}","bound":true},"frame":{"slug":"${id}","url":"https://claude.ai/artifact/AbCdEf","artifactUrl":"https://claude.ai/artifact/AbCdEf"}}\n\nOpen the doc right after its birth.`;
@@ -590,10 +590,27 @@ describe('ClaudeParser', () => {
         ],
       }) } });
 
+      if (loadable) {
+        document.body.innerHTML = '<button id="earlier">Load earlier messages</button>';
+        document.getElementById('earlier')!.addEventListener('focusin', event => {
+          (event.target as HTMLElement).remove();
+          document.body.insertAdjacentHTML('beforeend', `<button data-testid="frame-card-open" data-opens-artifact="/code/artifact/${id}" aria-label="View Career ledger"></button>`);
+          document.querySelector<HTMLButtonElement>('[data-testid="frame-card-open"]')!.onclick = () => {
+            document.body.insertAdjacentHTML('beforeend', `<section role="region" aria-label="Artifact panel: Career ledger"><iframe src="/code/artifact/${id}"></iframe><button aria-label="Close"></button></section>`);
+            document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.onclick = () => document.querySelector('[role="region"]')!.remove();
+          };
+        });
+        vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, html: '<p>Original ledger body</p>' });
+      }
       const result = await parser.readConversation();
 
-      expect(result.artifacts).toEqual([]);
-      expect(result.warnings).toContain('Claude: could not export document "Career ledger": the document card is unavailable');
+      if (loadable) {
+        expect(result.artifacts).toContainEqual({ title: 'Career ledger', version: 'rendered', content: 'Original ledger body' });
+        expect(result.warnings.some(warning => warning.includes('could not export document'))).toBe(false);
+      } else {
+        expect(result.artifacts).toEqual([]);
+        expect(result.warnings).toContain('Claude: could not export document "Career ledger": the document card is unavailable');
+      }
     });
 
     it('exports each listed document even when the page reuses its card for another document', async () => {

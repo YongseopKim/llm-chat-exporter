@@ -908,6 +908,27 @@ the extension.
 
 ### Bounded Export And Recovery Priority (2026-12-05)
 
+The 0.11.1 Claude/Gemini downloads exposed attachment collection failures even
+though their message bodies matched the stored exports. The manifests said
+`"artifact_count": 3` for both; Claude warned `"the document card is unavailable"`
+and `"could not read the tabs"`, while Gemini warned `"its export menu is unavailable"`.
+Audit: `python3 /private/tmp/verify-other-chat-parts.py` against Downloads and
+`samples/captured/career-recovery-2026-12-05/supplements/`.
+
+Since 0.11.2, Claude reads document cards while paging earlier/later history
+through the page's own pagination controls (focus can mount the range before
+click). Message bodies still come from the API. Document IDs deduplicate
+successful reads, failed reads get one retry, and unresolved documents retain
+individual warnings. The host's `frame-page-control-rail` button is scoped to
+the requested artifact iframe; the document frame supplies its tab tree and
+the editor frame its body. A visible host tab control with an unreadable tab
+list fails instead of treating the current tab as the entire document.
+Gemini waits for a connected, enabled PDF export button and acquires its
+controlled menu after opening; it reacquires the button when the preview is
+replaced. Headless regressions cover these cases. The precise live transitions
+behind the latest failures were not observed, and these fixtures do not prove
+that a new live export has recovered every missing document.
+
 The user's requested direction, quoted verbatim: "너가 컨트롤 가능한 크기를 정하고 그 다음에 얘를 몇개로 나누고 그걸 파일 하나 단위로 뽑는거야."
 Apply bounded export output to every supported platform. The implementation
 uses one prompt and its next answer per unit, or one unpaired message, with a

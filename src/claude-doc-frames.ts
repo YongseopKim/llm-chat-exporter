@@ -2,7 +2,10 @@ interface DocTabAction {
   expanded?: boolean;
   select?: number;
   tabTitle?: string;
+  hostRail?: boolean;
 }
+
+interface DocRail { hostRail: true; expanded: boolean; label?: string }
 
 interface DocTabs {
   expanded: boolean;
@@ -17,8 +20,24 @@ interface DocEditor {
 
 /** Serialized by chrome.scripting: this function must be self-contained. */
 export function readClaudeDocFrame(artifactId: string, title: string): string | null;
-export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | DocEditor | null;
-export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | DocEditor | null {
+export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | DocEditor | DocRail | null;
+export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | DocEditor | DocRail | null {
+  // The visible tab control moved to the claude.ai host. The tree and editor
+  // remain in the document frames; scope the host control by the iframe ID.
+  if (action && document.location.origin === 'https://claude.ai') {
+    const panels = Array.from(document.querySelectorAll('[role="region"][aria-label^="Artifact panel:"]'));
+    const panel = panels.find(panel => Array.from(panel.querySelectorAll<HTMLIFrameElement>('iframe')).some(frame => {
+      const url = new URL(frame.src, document.location.href);
+      return url.origin === 'https://claude.ai' && url.pathname === `/code/artifact/${artifactId}`;
+    }));
+    const toggle = panel?.querySelector<HTMLButtonElement>('button[data-testid="frame-page-control-rail"][aria-expanded]');
+    if (toggle) {
+      const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
+      if (action.expanded !== undefined && expanded() !== action.expanded) toggle.click();
+      const label = toggle.getAttribute('aria-label')?.replace(/,\s*Tabs$/i, '').trim();
+      return { hostRail: true, expanded: expanded(), label: label && !/^Tabs$/i.test(label) ? label : undefined };
+    }
+  }
   // Measured 2026-12-05: Claude Docs moved its document frame from
   // <id>.frame to <id>.docs.frame; the editor is still in its child frame.
   const artifactOrigins = [
@@ -31,13 +50,13 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
     const toggle = rail ?? toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Tabs"][aria-expanded]');
     if (toggle) {
       const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
-      if (action.expanded !== undefined && expanded() !== action.expanded) toggle.click();
+      if (!action.hostRail && action.expanded !== undefined && expanded() !== action.expanded) toggle.click();
       // In the narrow viewer the portal and the hidden sidebar can each have
       // a copy of the tree. This button exposes its controlled ID after opening.
       const controls = toggle.getAttribute('aria-controls');
-      const panel = controls ? document.getElementById(controls) : rail ? null : document;
+      const panel = controls ? document.getElementById(controls) : rail && !action.hostRail ? null : document;
       const rows = Array.from(panel?.querySelectorAll<HTMLElement>('[role="tree"][aria-label="Tabs"] [role="treeitem"][aria-label]') ?? []);
-      const choices = rows.flatMap(row => {
+      const choices = rows.filter(row => !row.closest('[hidden], [inert], [aria-hidden="true"]')).flatMap(row => {
         const label = row.getAttribute('aria-label')?.trim();
         const button = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).find(candidate =>
           candidate.closest('[role="treeitem"]') === row && candidate.textContent?.trim() === label);
@@ -190,16 +209,26 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(artifactId) || !title.trim()) {
     throw new Error('Claude: invalid document frame request.');
   }
+  let hostRail: DocRail | undefined;
   const read = async (action: DocTabAction = {}) => {
     const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true }, func: readClaudeDocFrame, args: [artifactId, title, action],
+      target: { tabId, allFrames: true }, func: readClaudeDocFrame,
+      args: [artifactId, title, { ...action, hostRail: !!hostRail, tabTitle: action.tabTitle || hostRail?.label }],
     });
     const bodies = results.flatMap(({ result }) => {
       if (typeof result === 'string' && result.trim()) return [{ html: result, text: result }];
       return result && typeof result === 'object' && 'html' in result ? [result] : [];
     });
-    const tabs = results.map(({ result }) => result).find((result): result is DocTabs =>
+    let tabs = results.map(({ result }) => result).find((result): result is DocTabs =>
       !!result && typeof result === 'object' && 'labels' in result && Array.isArray(result.labels));
+    const rail = results.map(({ result }) => result).find((result): result is DocRail =>
+      !!result && typeof result === 'object' && 'hostRail' in result && result.hostRail === true);
+    if (rail) {
+      hostRail = rail;
+      tabs = tabs ? { ...tabs, expanded: rail.expanded,
+        selected: tabs.selected >= 0 ? tabs.selected : tabs.labels.findIndex(label => label === rail.label) }
+        : { expanded: rail.expanded, selected: -1, labels: [] };
+    }
     if (bodies.length > 1) throw new Error('Claude: multiple matching document editors are open.');
     return { body: bodies[0], tabs };
   };
@@ -234,7 +263,7 @@ export async function collectClaudeDoc(tabId: number, artifactId: string, title:
         return tabs && (tabs.labels.length === 1 || (tabs.labels.length > 1 && tabs.selected >= 0)) ? tabs : undefined;
       }, `the tabs of "${title}"`, 2000);
     } catch (error) {
-      if (!fallbackBody) throw error;
+      if (!fallbackBody || hostRail) throw error;
       return fallbackBody.html;
     }
     const selected = tabs.selected;

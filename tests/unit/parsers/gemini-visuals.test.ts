@@ -370,14 +370,24 @@ it('exports a report and a visual of one answer in page order', async () => {
   expect(result.artifacts?.map(artifact => artifact.title)).toEqual(['Report.html', 'Visual.html']);
 });
 
-it('exports the PDF option belonging to the generated PDF card', async () => {
+it.each(['ready', 'delayed toolbar', 'initially disabled', 'controls after opening'])('exports the PDF option belonging to its card (%s)', async state => {
   const name = 'Yongseop_Kim_Ideal_AI_AX_Resume.pdf';
   document.body.innerHTML = conversation(`<p>Before</p>
     <generated-file><generated-pdf-preview><div class="title" title="${name}">Resume</div>
       <button aria-controls="pdf-menu" aria-expanded="false" aria-haspopup="true">내보내기</button>
     </generated-pdf-preview></generated-file><p>After</p>`);
   const trigger = document.querySelector<HTMLButtonElement>('button')!;
+  if (state === 'delayed toolbar') {
+    trigger.remove();
+    setTimeout(() => document.querySelector('generated-pdf-preview')!.append(trigger), 50);
+  }
+  if (state === 'initially disabled') {
+    trigger.setAttribute('aria-disabled', 'true');
+    setTimeout(() => trigger.setAttribute('aria-disabled', 'false'), 50);
+  }
+  if (state === 'controls after opening') trigger.removeAttribute('aria-controls');
   trigger.onclick = () => {
+    trigger.setAttribute('aria-controls', 'pdf-menu');
     trigger.setAttribute('aria-expanded', 'true');
     document.body.insertAdjacentHTML('beforeend', '<div id="pdf-menu" role="menu"><gem-menu-item role="menuitem" value="download_pdf">PDF</gem-menu-item><gem-menu-item role="menuitem" value="export_pdf_drive">Drive</gem-menu-item></div>');
   };
