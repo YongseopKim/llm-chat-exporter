@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { readRichSources, readRichSourcesBatch, collectRichSources } from '../../src/chatgpt-rich-sources';
+import { writeCitationSources } from '../../src/content/parsers/chatgpt-citations';
 
 // Schema observed in the user's conversation API on 2026-10-09. The source
 // component's state.items carries titles and URLs absent from popup buttons.
@@ -48,6 +49,26 @@ it('reports ambiguous titles rather than assigning an unrelated URL', async () =
   const result = await readRichSources('answer');
   expect(result.groups).toEqual([[]]);
   expect(result.warnings.join(' ')).toMatch(/unique/);
+});
+
+it('preserves uploaded-file citations and their visible line ranges without inventing a web URL', async () => {
+  const title = 'Career notes.md';
+  const { trigger, cardClick } = fixture([], [{ title, url: '' }]);
+  const open = trigger.onclick!;
+  trigger.onclick = event => {
+    open.call(trigger, event);
+    const card = document.querySelector('[data-d-component="pressable"]');
+    if (card) {
+      card.setAttribute('aria-label', `Open ${title}`);
+      card.insertAdjacentHTML('beforeend', '<span>Lines 27\u201335</span>');
+    }
+  };
+  const result = await readRichSources('answer');
+  expect(result).toEqual({ groups: [[{ title, fileLines: 'Lines 27\u201335' }]], warnings: [] });
+  writeCitationSources(trigger, result.groups[0]);
+  expect(document.body.textContent).toContain('[File: Career notes.md, Lines 27\u201335]');
+  expect(document.querySelector('a')).toBeNull();
+  expect(cardClick).not.toHaveBeenCalled();
 });
 
 it('preserves both original Wiley URLs when identical titles identify the same DOI', async () => {

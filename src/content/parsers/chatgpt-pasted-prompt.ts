@@ -36,8 +36,13 @@ export async function readPastedPrompt({ button, title, index, turn }: PastedPro
   try {
     if (!current) button.click();
     const panel = current ?? await waitForDom(() => targetPanel() ?? null, 3500);
-    if (!panel.getAttribute('data-tab-id')?.startsWith('chatgpt-file:local-chatgpt:')) {
-      throw new Error('The viewer did not identify a locally pasted prompt.');
+    const tabId = panel.getAttribute('data-tab-id') || '';
+    const conversationId = doc.location.pathname.match(/\/c\/([^/]+)/)?.[1];
+    // After persistence, ChatGPT replaces the local namespace with the
+    // conversation ID. The exact user turn, file index and title still match.
+    const persisted = conversationId && tabId === `chatgpt-file:${conversationId}${key}`;
+    if (!tabId.startsWith('chatgpt-file:local-chatgpt:') && !persisted) {
+      throw new Error('The viewer did not identify a pasted prompt in this conversation.');
     }
     return await waitForDom(() => {
       const active = targetPanel();

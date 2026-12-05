@@ -368,7 +368,9 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 
 File attachments keep `[File: <name>]` in the message. When the service turned a pasted prompt into a file, also keep its full text in that user message, including whitespace. Use a warning when the pasted text cannot be read.
 
-ChatGPT renders only the paste's file card in the conversation. In the file viewer, the associated `data-tab-id` identifies a `chatgpt-file:local-chatgpt:` file by user turn, file position and title. The viewer's `.whitespace-pre-wrap.select-text` was a single text node. On 2026-12-03 both such nodes in `커리어 설계` had the same SHA-256 as their native TXT downloads. Capture each from its visible card while the turn is mounted.
+ChatGPT renders only the paste's file card in the conversation. In the file viewer, the associated `data-tab-id` identifies the file by user turn, file position and title. Its namespace can be `chatgpt-file:local-chatgpt:` or `chatgpt-file:<current conversation ID>:` (the persisted form was observed in `커리어 설계` on 2026-12-05). Match the exact card identity and current conversation. The viewer's `.whitespace-pre-wrap.select-text` was a single text node. On 2026-12-03 both such nodes in `커리어 설계` had the same SHA-256 as their native TXT downloads. Capture each from its visible card while the turn is mounted.
+
+ChatGPT history collection must settle at the beginning before exporting. The previous default cap of 150 scroll steps truncated `커리어 설계`. The walk now uses a time guard instead of a default step count; ChatGPT aborts an incomplete walk instead of saving a partial conversation as a successful export. Uploaded-file citation popups preserve their displayed filename and line range without inventing a web URL. Reacquire generated-file controls within the same turn before each download because earlier downloads can replace the remaining cards.
 
 Claude returns the pasted prompt in `attachments[].extracted_content` on the conversation response. The three pasted prompts measured on 2026-12-03 had `file_name: ""` and `file_type: "txt"`. The file thumbnails in the conversation show only the beginning of the text.
 

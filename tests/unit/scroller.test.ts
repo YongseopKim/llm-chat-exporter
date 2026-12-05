@@ -287,6 +287,15 @@ describe('scrollToLoadAll', () => {
       expect(Math.min(...reached)).toBe(0);
     });
 
+    it('reaches the beginning of a conversation taller than 150 viewports', async () => {
+      makeScrollable(chat, { scrollHeight: 250000, clientHeight: 800 });
+      const reached: number[] = [];
+      const onWarning = vi.fn();
+      await scrollToLoadAll({ stepDelay: 0, onWarning, onStep: () => { reached.push(chat.scrollTop); } });
+      expect(reached).toContain(0);
+      expect(onWarning).not.toHaveBeenCalled();
+    });
+
     it('scrolls upward incrementally instead of jumping straight to 0', async () => {
       const seen: number[] = [];
       await scrollToLoadAll({ stepDelay: 0, onStep: () => seen.push(chat.scrollTop) });
@@ -330,6 +339,18 @@ describe('scrollToLoadAll', () => {
       await scrollToLoadAll({ stepDelay: 0, maxSteps: 5, onStep });
 
       expect(onStep.mock.calls.length).toBeLessThanOrEqual(5 + 2);
+    });
+
+    it('reports a time limit and restores the scroll position if history never settles', async () => {
+      const originalTop = chat.scrollTop;
+      const onWarning = vi.fn();
+      let now = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      await scrollToLoadAll({ stepDelay: 0, maxDuration: 10, onWarning,
+        onStep: () => { now += 5; },
+      });
+      expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('time limit'));
+      expect(chat.scrollTop).toBe(originalTop);
     });
 
     it('warns when the step cap is hit before the top ever settles', async () => {

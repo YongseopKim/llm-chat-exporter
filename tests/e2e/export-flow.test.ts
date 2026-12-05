@@ -793,7 +793,7 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
-  it('keeps each ChatGPT pasted file in its own user message through the loaded extension', async () => {
+  it.each(['local-chatgpt:session', 'e2e-pasted-file'])('keeps each ChatGPT pasted file in its own user message through the loaded extension (%s)', async namespace => {
     const url = 'https://chatgpt.com/c/e2e-pasted-file';
     const title = '붙여넣은 텍스트(1)(5).txt';
     const first = '  ## 문자 그대로\r\n\r\n<script>literal</script> & [a]\r\n  \r\n';
@@ -826,7 +826,7 @@ describe('E2E: Export Flow', () => {
             panel.setAttribute('role', 'tabpanel');
             panel.setAttribute('data-app-shell-tab-panel-controller', 'right');
             panel.setAttribute('aria-label', title);
-            panel.setAttribute('data-tab-id', 'chatgpt-file:local-chatgpt:session:user:' + turn + ':' + index + ':' + name);
+            panel.setAttribute('data-tab-id', 'chatgpt-file:${namespace}:user:' + turn + ':' + index + ':' + name);
             panel.innerHTML = '<section><header><button aria-label="뷰어 닫기">Close</button></header><div class="whitespace-pre-wrap select-text"></div></section>';
             panel.querySelector('button').onclick = () => panel.remove();
             document.querySelector('#viewer').replaceChildren(panel);
@@ -1410,7 +1410,7 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
-  it.each(['native', 'sandbox reference'] as const)('exports the ChatGPT ZIP link and every card behind the file list disclosure (%s)', async (archiveSource) => {
+  it.each(['native', 'sandbox reference', 'rerendered cards'] as const)('exports the ChatGPT ZIP link and every card behind the file list disclosure (%s)', async (archiveSource) => {
     const url = 'https://chatgpt.com/c/generated-files-disclosure';
     const zipBytes = Buffer.from('UEsDBBQAAAAAAAAAIQAI/2j0EAAAABAAAAAKAAAAcmVhZG1lLnR4dE9yaWdpbmFsIGJ5dGVzLgpQSwECFAMUAAAAAAAAACEACP9o9BAAAAAQAAAACgAAAAAAAAAAAAAAgAEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA4AAAAAAA=', 'base64');
     const sandbox = archiveSource === 'sandbox reference';
@@ -1429,6 +1429,9 @@ describe('E2E: Export Flow', () => {
         function download(name){
           const blob=new Blob([name],{type:name.endsWith('.zip')?'application/zip':'text/plain'});
           const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();URL.revokeObjectURL(link.href);
+          if (${archiveSource === 'rerendered cards'}) {
+            list.replaceChildren(card('visible.md'), card('hidden.md'));
+          }
         }
         function card(name){
           const row=document.createElement('span');

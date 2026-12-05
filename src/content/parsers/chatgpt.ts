@@ -241,6 +241,10 @@ export class ChatGPTParser extends BaseParser {
         ? container => this.hasMountedBottomTurn(container) : undefined,
       ...options,
       root: this.conversationRoot,
+      onWarning: warning => {
+        options.onWarning?.(warning);
+        throw new Error(`ChatGPT: export stopped because history collection is incomplete. ${warning}`);
+      },
       isLoading: options.isLoading || (() => Array.from(this.getConversationRoot().querySelectorAll('[role="status"]'))
         .some(node => /이전 메시지 불러오는 중|loading (?:earlier|older|previous) messages/i.test(node.textContent || ''))),
       onStep: async () => {
@@ -361,6 +365,8 @@ export class ChatGPTParser extends BaseParser {
   }
 
   private async snapshotGeneratedFiles(node: HTMLElement, key: string): Promise<string> {
+    const mountedNode = () => node.isConnected ? node
+      : this.getLiveMessageNodes().find(candidate => this.getTurnKey(candidate) === key);
     const titles = this.fileTitlesByTurn.get(key) ?? new Map<string, string>();
     this.fileTitlesByTurn.set(key, titles);
     const files = new Map<string, GeneratedFile>();
@@ -386,7 +392,7 @@ export class ChatGPTParser extends BaseParser {
         try {
           const expanded = await waitForDom(() => {
             const current = node.ownerDocument.getElementById(button.getAttribute('aria-controls') || '');
-            if (!current || !node.contains(current)) return null;
+            if (!current || !mountedNode()?.contains(current)) return null;
             const candidates = generatedFiles(current);
             return candidates.length >= before.length + Number(count[1]) ? candidates : null;
           });
@@ -405,7 +411,11 @@ export class ChatGPTParser extends BaseParser {
         this.attemptedFiles.add(fileKey);
         titles.set(file.title, file.title);
         try {
-          const artifact = await readGeneratedFile(file, 'ChatGPT');
+          // A previous download can rerender the remaining cards. Resolve
+          // this filename again within its own turn before tagging a control.
+          const current = mountedNode();
+          const liveFile = current && generatedFiles(current).find(candidate => candidate.title === file.title);
+          const artifact = await readGeneratedFile(liveFile ?? file, 'ChatGPT');
           this.fileArtifacts.set(fileKey, artifact);
           titles.set(file.title, artifact.title);
         } catch (error) {

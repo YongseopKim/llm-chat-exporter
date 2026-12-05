@@ -1,5 +1,7 @@
+import type { CitationSource } from './content/parsers/chatgpt-citations';
+
 export interface RichSources {
-  groups: { title: string; url: string }[][];
+  groups: CitationSource[][];
   warnings: string[];
 }
 
@@ -39,7 +41,7 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
       answers[id] = { groups: [], warnings: ['ChatGPT: source component results unavailable.'] };
       continue;
     }
-    const candidates: RichSources['groups'] = [];
+    const candidates: { title: string; url: string }[][] = [];
     for (const component of Object.values(components) as { state?: { items?: unknown[] } }[]) {
       const items = component?.state?.items;
       if (!Array.isArray(items) || !items.length) continue;
@@ -132,6 +134,20 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
           await new Promise(resolve => setTimeout(resolve, 25));
         }
         if (!titles.length || titles.some(title => !title)) throw new Error('Source popup titles unavailable.');
+        // Uploaded-file citations show a filename and line range, not a web
+        // source URL. Preserve that visible reference at the cited span.
+        const fileSources = cards.flatMap(card => {
+          const title = card.getAttribute('aria-label')?.match(/^Open (.+\.[a-z0-9]{1,10})$/i)?.[1];
+          const ranges = new Set(Array.from(card.querySelectorAll('*'))
+            .map(node => node.textContent?.trim() || '')
+            .filter(text => /^Lines? \d+(?:\s*[-\u2013]\s*\d+)?$/i.test(text)));
+          return title && ranges.size === 1 && !card.querySelector('a[href]')
+            ? [{ title, fileLines: [...ranges][0] }] : [];
+        });
+        if (fileSources.length === cards.length) {
+          groups[index] = fileSources;
+          continue;
+        }
         let matches = candidates.filter(group => group.length === titles.length
           && group.every((source, cardIndex) => !source.title || normalize(source.title) === titles[cardIndex]));
         const cardUrls = new Map<number, string>();

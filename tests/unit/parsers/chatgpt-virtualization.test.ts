@@ -88,6 +88,15 @@ describe('ChatGPTParser - virtualized conversation', () => {
     global.window = doc.defaultView as any;
   }
 
+  it('rejects an incomplete walk instead of exporting only the newest window', async () => {
+    const { doc } = createVirtualizedDocument();
+    install(doc);
+    const onWarning = vi.fn();
+    await expect(parser.loadAllMessages({ stepDelay: 0, maxSteps: 1, onWarning }))
+      .rejects.toThrow('history collection is incomplete');
+    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('step limit'));
+  });
+
   it('collects and orders all 14 turns while ChatGPT swaps mounted windows', async () => {
     const { doc } = createVirtualizedDocument();
     install(doc);

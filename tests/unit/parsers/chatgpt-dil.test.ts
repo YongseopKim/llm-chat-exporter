@@ -314,4 +314,17 @@ describe('ChatGPT rich response rendering', () => {
     expect(message.textContent).toContain('SEC +1');
   });
 
+  it('keeps file citation line ranges in both the answer and its HTML artifact', async () => {
+    const message = node();
+    message.querySelector('[data-dil-message-id]')!.insertAdjacentHTML('beforeend',
+      '<p>Evidence <span data-d-component="popover-trigger">Career.md</span></p>');
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true,
+      groups: [[{ title: 'Career.md', fileLines: 'Lines 27-35' }]], warnings: [] });
+    const result = await new ChatGPTParser().readConversation();
+    expect(result.messages[0].contentHtml).toContain('[File: Career.md, Lines 27-35]');
+    expect(result.artifacts![0].content).toContain('[File: Career.md, Lines 27-35]');
+    expect(result.warnings).toEqual([]);
+  });
+
 });

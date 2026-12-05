@@ -78,11 +78,13 @@ export interface ScrollOptions {
   quietPeriod?: number;
 
   /**
-   * Hard cap on scroll steps, so a page that lazily loads forever cannot spin
-   * forever. Default: 150 - a runaway guard, not a budget: scrolling normally
-   * stops on reaching the top, and a long conversation is many viewports tall.
+   * Optional hard cap on scroll steps. By default the walk continues until
+   * the top settles, subject to maxDuration, regardless of conversation length.
    */
   maxSteps?: number;
+
+  /** Maximum duration of the scroll walk in ms. Default: 15 minutes. */
+  maxDuration?: number;
 
   /** Steps at the top with nothing new before stopping. Default: 2 */
   stableSteps?: number;
@@ -337,7 +339,8 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
   const {
     stepDelay = 400,
     quietPeriod = 50,
-    maxSteps = 150,
+    maxSteps = Infinity,
+    maxDuration = 15 * 60 * 1000,
     stableSteps = 2,
     onStep,
     timeout = 1000,
@@ -374,6 +377,7 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
 
   let stable = 0;
   let reachedTop = false;
+  const deadline = Date.now() + maxDuration;
   try {
     if (options.startFromBottom) {
       container.scrollTop = reversed ? 0 : container.scrollHeight;
@@ -396,7 +400,7 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
     // initial window into a later bottom window would reverse their order.
     await onStep?.();
     refreshContainer();
-    for (let step = 0; step < maxSteps; step++) {
+    for (let step = 0; step < maxSteps && Date.now() < deadline; step++) {
       const previousTop = container.scrollTop;
       const previousHeight = container.scrollHeight;
       const pageSize = container.clientHeight || FALLBACK_STEP_PX;
@@ -437,13 +441,12 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
       }
     }
 
-    // maxSteps exists to bound a page that lazily loads forever, but hitting it
-    // is itself a bad sign: a conversation that never settles at the top may
-    // not have finished loading, and the DOM parsers have no advertised list
-    // length to detect that they came up short.
+    // Both bounds guard runaway pages. Reaching either means that history
+    // collection is incomplete, even if every collected message looks valid.
     if (!reachedTop) {
+      const limit = Date.now() >= deadline ? 'time' : 'step';
       const warning =
-        'scrollToLoadAll: hit the step limit before the conversation settled at the top. ' +
+        `scrollToLoadAll: hit the ${limit} limit before the conversation settled at the top. ` +
         'Some earlier messages may not have loaded - scroll to the top manually and export again.';
       console.warn(warning);
       onWarning?.(warning);

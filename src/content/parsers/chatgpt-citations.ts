@@ -3,10 +3,10 @@ import { waitForDom } from './dom-wait';
 /** A loaded popup with an incompatible structure cannot recover by reopening it. */
 export class CitationStructureError extends Error {}
 
-export interface CitationSource {
-  url: string;
-  title: string;
-}
+export type CitationSource = { title: string } & (
+  | { url: string; fileLines?: never }
+  | { fileLines: string; url?: never }
+);
 
 /** Read the title carried by a citation or its expanded tooltip link. */
 function sourceOf(link: HTMLAnchorElement): CitationSource {
@@ -75,6 +75,11 @@ export async function readCitationSources(citation: HTMLAnchorElement): Promise<
 /** Replace a snapshot's source badge with readable links at the cited span. */
 export function writeCitationSources(citation: HTMLElement, sources: CitationSource[]): void {
   const links = sources.map(source => {
+    if (source.fileLines !== undefined) {
+      const file = citation.ownerDocument.createElement('span');
+      file.textContent = `[File: ${source.title}, ${source.fileLines}]`;
+      return file;
+    }
     const link = citation.ownerDocument.createElement('a');
     link.href = source.url;
     link.textContent = source.title;
