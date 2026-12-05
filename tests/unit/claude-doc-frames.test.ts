@@ -79,6 +79,15 @@ describe('Claude Docs frame acquisition', () => {
     expect(readClaudeDocFrame(id, 'Report')).toBe('<h1>Original body</h1><p>Ending.</p>');
   });
 
+  // Measured 2026-12-05: the document panel's frame moved to
+  // <id>.docs.frame.claudeusercontent.com, with the editor in a child frame.
+  it('reads an editor whose artifact frame is on the docs subdomain', () => {
+    Object.defineProperty(document.location, 'ancestorOrigins', { configurable: true, value: [`https://${id}.docs.frame.claudeusercontent.com`, 'https://claude.ai', 'https://claude.ai'] });
+    document.body.innerHTML = '<div class="ProseMirror" role="textbox" aria-label="Report"><h1>Report</h1><p>Body.</p></div>';
+    expect(readClaudeDocFrame(id, 'Report')).toBe('<h1>Report</h1><p>Body.</p>');
+    expect(readClaudeDocFrame('33333333-3333-4333-8333-333333333333', 'Report')).toBeNull();
+  });
+
   it.each([
     ['AERO (Aerodrome / Aero) - 프로젝트의 실적과 토큰의 조건부 평가', ' Aero) - 프로젝트의 실적과 토큰의 조건부 평가'],
     ['Renamed report', 'Old report title'],

@@ -823,7 +823,12 @@ export class ClaudeParser implements ChatParser {
 
   /**
    * The page's list advertises its length on every row (`aria-setsize`), so a
-   * branch that came out longer or shorter than what the page shows is caught
+   * branch shorter than what the page shows is caught
+   *
+   * That length counts only the history the page has loaded so far: on
+   * 2026-12-05 a 135-message conversation listed 32 before earlier messages
+   * were loaded, and 66 in the export made from the user's tab. A page that
+   * lists fewer messages than the API returned is therefore not a loss.
    */
   private compareWithPage(exported: number): string[] {
     const listed = Math.max(
@@ -834,7 +839,7 @@ export class ClaudeParser implements ChatParser {
       )
     );
 
-    return listed > 0 && listed !== exported
+    return listed > exported
       ? [`The page lists ${listed} messages but the export holds ${exported}.`]
       : [];
   }

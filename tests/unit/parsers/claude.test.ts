@@ -1210,6 +1210,17 @@ describe('ClaudeParser', () => {
       expect(warnings).toEqual(['The page lists 4 messages but the export holds 2.']);
     });
 
+    // The page loads history in pages: on 2026-12-05 a 135-message
+    // conversation listed aria-setsize 32 before earlier messages were loaded.
+    it('does not warn when the page has loaded fewer messages than the export holds', async () => {
+      global.document.body.innerHTML = '<div role="article" aria-setsize="1" aria-posinset="1"></div>';
+      mockFetch({ [conversationPath]: { status: 200, body: conversation() } });
+
+      const { warnings } = await parser.readConversation();
+
+      expect(warnings).toEqual([]);
+    });
+
     it('does not warn when the page agrees with the export', async () => {
       global.document.body.innerHTML = '<div role="article" aria-setsize="2" aria-posinset="2"></div>';
       mockFetch({ [conversationPath]: { status: 200, body: conversation() } });

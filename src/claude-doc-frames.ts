@@ -19,8 +19,13 @@ interface DocEditor {
 export function readClaudeDocFrame(artifactId: string, title: string): string | null;
 export function readClaudeDocFrame(artifactId: string, title: string, action: DocTabAction): string | DocTabs | DocEditor | null;
 export function readClaudeDocFrame(artifactId: string, title: string, action?: DocTabAction): string | DocTabs | DocEditor | null {
-  const artifactOrigin = `https://${artifactId}.frame.claudeusercontent.com`;
-  if (action && document.location.origin === artifactOrigin) {
+  // Measured 2026-12-05: Claude Docs moved its document frame from
+  // <id>.frame to <id>.docs.frame; the editor is still in its child frame.
+  const artifactOrigins = [
+    `https://${artifactId}.frame.claudeusercontent.com`,
+    `https://${artifactId}.docs.frame.claudeusercontent.com`,
+  ];
+  if (action && artifactOrigins.includes(document.location.origin)) {
     const toolbar = document.querySelector('[role="toolbar"][aria-label="Document actions"]');
     const rail = toolbar?.querySelector<HTMLButtonElement>('button[data-testid="tab-rail-trigger"][aria-expanded]');
     const toggle = rail ?? toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Tabs"][aria-expanded]');
@@ -47,8 +52,8 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
       return { expanded: expanded(), selected: selected(), labels: choices.map(({ label }) => label) };
     }
   }
-  const belongsToArtifact = document.location.origin === artifactOrigin
-    || Array.from(document.location.ancestorOrigins || []).includes(artifactOrigin);
+  const belongsToArtifact = artifactOrigins.includes(document.location.origin)
+    || Array.from(document.location.ancestorOrigins || []).some(origin => artifactOrigins.includes(origin));
   // Runtime dashboards can render in a nested opaque-origin frame and can
   // change their document title. Artifact ancestry identifies the document.
   if (belongsToArtifact && !document.querySelector('.ProseMirror[role="textbox"]')) {
@@ -122,7 +127,7 @@ export function readClaudeDocFrame(artifactId: string, title: string, action?: D
   }
   // Claude Docs renders its editor inside an opaque-origin srcdoc frame.
   // ancestorOrigins identifies the containing artifact even when referrer is empty.
-  if (document.location.ancestorOrigins?.[0] !== `https://${artifactId}.frame.claudeusercontent.com`) {
+  if (!artifactOrigins.includes(document.location.ancestorOrigins?.[0] ?? '')) {
     return null;
   }
   const bodies = Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror[role="textbox"]'))
