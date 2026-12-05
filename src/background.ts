@@ -209,9 +209,21 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 
   console.log('Exporting conversation from:', tab.url);
+  chrome.notifications.create({
+    type: 'basic', iconUrl: 'icons/icon48.png', title: 'Export in progress',
+    message: 'Reading the conversation and its files. You will be notified when the export finishes.', priority: 1,
+  });
 
   try {
     const response = await executeContentScript(tab.id);
+
+    if (response.inProgress) {
+      chrome.notifications.create({
+        type: 'basic', iconUrl: 'icons/icon48.png', title: 'Export in progress',
+        message: response.error || 'Wait for the current export to finish.', priority: 1,
+      });
+      return;
+    }
 
     if (response.success && response.data) {
       // Success: download JSONL data

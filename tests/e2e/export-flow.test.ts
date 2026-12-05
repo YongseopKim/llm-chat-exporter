@@ -332,6 +332,34 @@ describe('E2E: Export Flow', () => {
     expect(page).toBeDefined();
   });
 
+  it('refuses a concurrent export without disturbing the complete virtualized conversation', async () => {
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === VIRTUALIZED_CHATGPT_URL) {
+        void request.respond({ status: 200, contentType: 'text/html', body: getVirtualizedChatGptHtml() });
+      } else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(VIRTUALIZED_CHATGPT_URL);
+      const results = await Promise.all([
+        exportCurrentPage(browser, VIRTUALIZED_CHATGPT_URL),
+        exportCurrentPage(browser, VIRTUALIZED_CHATGPT_URL),
+      ]);
+      expect(results.filter(result => result.success)).toHaveLength(1);
+      expect(results.find(result => !result.success)).toMatchObject({ inProgress: true });
+      const rows = results.find(result => result.success)!.data!.split('\n').map(row => JSON.parse(row));
+      expect(rows[0].warnings).toBeUndefined();
+      const messages = rows.filter(row => row.role);
+      expect(messages).toHaveLength(14);
+      for (let i = 0; i < 14; i++) expect(messages[i].content).toContain(`turn ${i + 1}`);
+      expect((await exportCurrentPage(browser, VIRTUALIZED_CHATGPT_URL)).success).toBe(true);
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+    }
+  }, 30000);
+
   it('should navigate to a test page', async () => {
     // 간단한 테스트 페이지로 이동
     await page.goto('about:blank');

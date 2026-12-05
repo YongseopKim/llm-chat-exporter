@@ -4,8 +4,8 @@ import { waitForDom } from './dom-wait';
 export class CitationStructureError extends Error {}
 
 export type CitationSource = { title: string } & (
-  | { url: string; fileLines?: never }
-  | { fileLines: string; url?: never }
+  | { url: string; fileLocation?: never }
+  | { fileLocation: string; url?: never }
 );
 
 /** Read the title carried by a citation or its expanded tooltip link. */
@@ -75,9 +75,9 @@ export async function readCitationSources(citation: HTMLAnchorElement): Promise<
 /** Replace a snapshot's source badge with readable links at the cited span. */
 export function writeCitationSources(citation: HTMLElement, sources: CitationSource[]): void {
   const links = sources.map(source => {
-    if (source.fileLines !== undefined) {
+    if (source.fileLocation !== undefined) {
       const file = citation.ownerDocument.createElement('span');
-      file.textContent = `[File: ${source.title}, ${source.fileLines}]`;
+      file.textContent = `[File: ${source.title}, ${source.fileLocation}]`;
       return file;
     }
     const link = citation.ownerDocument.createElement('a');

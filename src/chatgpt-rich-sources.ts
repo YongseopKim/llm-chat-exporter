@@ -134,15 +134,15 @@ export async function readRichSourcesBatch(ids: string[]): Promise<Record<string
           await new Promise(resolve => setTimeout(resolve, 25));
         }
         if (!titles.length || titles.some(title => !title)) throw new Error('Source popup titles unavailable.');
-        // Uploaded-file citations show a filename and line range, not a web
+        // Uploaded-file citations show a filename and line/page range, not a web
         // source URL. Preserve that visible reference at the cited span.
         const fileSources = cards.flatMap(card => {
           const title = card.getAttribute('aria-label')?.match(/^Open (.+\.[a-z0-9]{1,10})$/i)?.[1];
           const ranges = new Set(Array.from(card.querySelectorAll('*'))
             .map(node => node.textContent?.trim() || '')
-            .filter(text => /^Lines? \d+(?:\s*[-\u2013]\s*\d+)?$/i.test(text)));
+            .filter(text => /^(?:Lines?|Pages?) \d+(?:\s*[-\u2013]\s*\d+)?$/i.test(text)));
           return title && ranges.size === 1 && !card.querySelector('a[href]')
-            ? [{ title, fileLines: [...ranges][0] }] : [];
+            ? [{ title, fileLocation: [...ranges][0] }] : [];
         });
         if (fileSources.length === cards.length) {
           groups[index] = fileSources;

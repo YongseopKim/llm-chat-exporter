@@ -25,6 +25,8 @@ declare global {
   interface Window {
     __llmChatExporterListenerInstalled__?: boolean;
     __llmChatExporterBuilds__?: Set<string>;
+    /** Shared by injected builds so only one parser can manipulate this tab. */
+    __llmChatExporterExportInProgress__?: boolean;
   }
 }
 
@@ -101,9 +103,16 @@ if (!window.__llmChatExporterBuilds__.has(__LLM_CHAT_EXPORTER_BUILD_ID__)) {
       }
 
       if (message.type === currentExportType || message.type === 'EXPORT_CONVERSATION') {
+        if (window.__llmChatExporterExportInProgress__) {
+          sendResponse({ success: false, inProgress: true,
+            error: 'An export is already running in this tab. Wait for it to finish.' });
+          return false;
+        }
+        window.__llmChatExporterExportInProgress__ = true;
         console.log('LLM Chat Exporter: Export request received');
 
         exportConversation()
+          .finally(() => { delete window.__llmChatExporterExportInProgress__; })
           .then(sendResponse)
           .catch((error) => {
             console.error('LLM Chat Exporter: Export failed', error);

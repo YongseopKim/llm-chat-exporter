@@ -51,7 +51,7 @@ it('reports ambiguous titles rather than assigning an unrelated URL', async () =
   expect(result.warnings.join(' ')).toMatch(/unique/);
 });
 
-it('preserves uploaded-file citations and their visible line ranges without inventing a web URL', async () => {
+it.each(['Lines 27\u201335', 'Page 1', 'Pages 2\u20134'])('preserves uploaded-file citations with %s without inventing a web URL', async location => {
   const title = 'Career notes.md';
   const { trigger, cardClick } = fixture([], [{ title, url: '' }]);
   const open = trigger.onclick!;
@@ -60,13 +60,13 @@ it('preserves uploaded-file citations and their visible line ranges without inve
     const card = document.querySelector('[data-d-component="pressable"]');
     if (card) {
       card.setAttribute('aria-label', `Open ${title}`);
-      card.insertAdjacentHTML('beforeend', '<span>Lines 27\u201335</span>');
+      card.insertAdjacentHTML('beforeend', `<span>${location}</span>`);
     }
   };
   const result = await readRichSources('answer');
-  expect(result).toEqual({ groups: [[{ title, fileLines: 'Lines 27\u201335' }]], warnings: [] });
+  expect(result).toEqual({ groups: [[{ title, fileLocation: location }]], warnings: [] });
   writeCitationSources(trigger, result.groups[0]);
-  expect(document.body.textContent).toContain('[File: Career notes.md, Lines 27\u201335]');
+  expect(document.body.textContent).toContain(`[File: Career notes.md, ${location}]`);
   expect(document.querySelector('a')).toBeNull();
   expect(cardClick).not.toHaveBeenCalled();
 });

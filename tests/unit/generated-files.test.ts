@@ -19,6 +19,11 @@ describe('generated file links', () => {
     expect(files[0].control).toBe(node.querySelector('[aria-label="Download results.xlsx"]'));
   });
 
+  it('does not count rich file-opening links as separate downloadable files', () => {
+    const node = root('<span role="link" data-d-component="pressable" aria-label="Open 00_README.md">00_README.md</span><div><button aria-label="00_README.md 미리보기 열기"></button><button aria-label="파일 다운로드"></button></div>');
+    expect(generatedFiles(node).map(file => file.title)).toEqual(['00_README.md']);
+  });
+
   // Conversation 6b0d8982 (2026-12-01): a source badge of a component-rendered
   // answer is a role="button" popover trigger labelled with the site's name,
   // which can read like a filename. The live export added "[Artifact: Channel.io]",

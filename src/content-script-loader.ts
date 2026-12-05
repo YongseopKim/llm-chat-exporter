@@ -2,6 +2,8 @@ export interface ExportResponse {
   success: boolean;
   data?: string;
   error?: string;
+  /** A duplicate request was refused; the original export is still running. */
+  inProgress?: boolean;
   /** Messages in the export, excluding metadata and artifact lines */
   messageCount?: number;
   /** Signs that the export may not match the page */
