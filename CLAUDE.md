@@ -315,14 +315,18 @@ console.log('Content:', messages[0]?.querySelector('.markdown')?.textContent);
 
 ## Important Constraints
 
-- **Live browser work**: Use a browser-scoped connection to Google Chrome for
-  live-site checks and export verification. Do not use desktop-wide computer
-  use or native Chrome window automation. Read-only inspection of native
-  Chrome windows is also prohibited, including window titles, screenshots,
-  and accessibility trees. If the connection fails, diagnose the error, recover
-  the browser connection, and retry the original task in Chrome. Keep working
-  on the connection until it works or a specific blocker requires user action.
-  Report that blocker and resume after it is cleared.
+- Use only the existing OpenAI Chrome plugin for live-site checks and export
+  verification in the user's signed-in Google Chrome tabs. Follow the installed
+  plugin version's documentation for its browser client. If the connection
+  fails, diagnose and retry through the same plugin until it works or a
+  specific blocker requires user action. Report that blocker and resume after
+  it is cleared. Switching browser-control methods, installing a new connector,
+  or enabling remote debugging requires the user's explicit approval.
+- Native Chrome window inspection and automation are prohibited, including
+  read-only access to window titles, screenshots, and accessibility trees
+  through desktop-wide or native-app tools.
+- Automated E2E tests use the project's configured Puppeteer runner with its
+  default headless setting.
 - **Browser**: Chrome desktop only (Manifest V3)
 - **Platforms**: `chatgpt.com`, `claude.ai`, `gemini.google.com`, `grok.com`
 - **Scope**: Single conversation per export (no batch/history export)
