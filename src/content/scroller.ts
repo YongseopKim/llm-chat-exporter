@@ -56,6 +56,9 @@ export interface ScrollOptions {
   /** Anchor to a message intersecting the viewport when older turns stay mounted offscreen. */
   anchorWithinViewport?: boolean;
 
+  /** Disable message-top jumps for a body inventory that must visit every viewport. */
+  anchorToContent?: boolean;
+
   /**
    * Upper bound on how long a single scroll step may wait, in ms. Default: 400
    *
@@ -407,7 +410,8 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
       const previousTop = container.scrollTop;
       const previousHeight = container.scrollHeight;
       const pageSize = container.clientHeight || FALLBACK_STEP_PX;
-      const anchorTop = topmostContentOffset(container, contentSelector, options.anchorWithinViewport);
+      const anchorTop = options.anchorToContent === false ? null
+        : topmostContentOffset(container, contentSelector, options.anchorWithinViewport);
       const from = anchorTop === null ? previousTop : Math.min(previousTop, anchorTop);
 
       container.scrollTop = Math.max(topBoundary(), from - pageSize * STEP_RATIO);

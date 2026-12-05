@@ -52,7 +52,7 @@ describe('research report exports', () => {
     }] });
     vi.spyOn(BaseParser.prototype, 'loadAllMessages').mockImplementation(async options => {
       await options?.onStep?.();
-      document.querySelector('iframe')!.remove();
+      document.querySelector('iframe')?.remove();
       await options?.onStep?.();
     });
     const conversation = await new ChatGPTParser().readConversation();

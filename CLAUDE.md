@@ -938,6 +938,26 @@ size. Resume currently covers file saving, not interrupted history collection.
 Do not describe this as persistent, per-turn source collection or claim that
 complete download status proves content completeness.
 
+The 0.11.0 career export downloaded every listed file intact, but its manifest
+reported `"message_count": 57` against 61 in the previously recovered
+`samples/captured/career-recovery-2026-12-05/conversation.jsonl`. Audit command:
+`python3 /private/tmp/verify-career-parts.py`. The downloaded folder is preserved
+under `samples/captured/2026-12-05/chatgpt-parts/failed-0.11.0`. Two complete
+prompt/answer pairs were missing, including the prompt "3C 시작"; its answer
+was still present in the live page. The exact live scroll transition causing
+the omission was not observed. Do not treat the simulated reflow regression
+as proof of that cause.
+
+Since 0.11.1 ChatGPT first snapshots bodies in viewport-sized steps, without
+opening file viewers or source popups. A separate walk enriches those kept
+bodies. If it misses an inventoried message, one further viewport-sized walk
+tries again; unresolved messages keep their bodies and a numbered warning
+about missing attachments/sources. This adds a history walk and therefore
+takes longer. An identity absent from the initial inventory stops the export
+instead of guessing where the new message belongs. This does not independently
+prove that the initial inventory contains every server-side message; compare a new live download with the
+existing recovery evidence before claiming that this conversation is fixed.
+
 For the immediate recovery task, the user said: "합쳐서 원문 내용이 나오면 나는 우선 됨."
 Merge available exports without discarding differing source versions, verify
 message identity and order against the live page, and enumerate recovered and

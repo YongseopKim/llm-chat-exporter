@@ -8,6 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatGPTParser } from '../../../src/content/parsers/chatgpt';
+import * as generated from '../../../src/content/parsers/generated-files';
 import { createDOMFromHTML } from './shared/fixtures';
 
 const TOTAL = 14;
@@ -32,7 +33,7 @@ function turnHtml(turn: number): string {
 }
 
 /** Mount only two adjacent turns and replace them as the container scrolls. */
-function createVirtualizedDocument(): { doc: Document; chat: HTMLElement } {
+function createVirtualizedDocument(adjustTop?: (top: number) => number): { doc: Document; chat: HTMLElement } {
   const doc = createDOMFromHTML(
     '<html><body><div id="chat"></div></body></html>',
     'https://chatgpt.com/c/virtualized-regression'
@@ -56,7 +57,7 @@ function createVirtualizedDocument(): { doc: Document; chat: HTMLElement } {
   Object.defineProperty(chat, 'scrollTop', {
     get: () => top,
     set: (value: number) => {
-      top = Math.max(0, Math.min(value, maxTop));
+      top = Math.max(0, Math.min(adjustTop ? adjustTop(value) : value, maxTop));
       mount(top);
     },
     configurable: true,
@@ -127,6 +128,53 @@ describe('ChatGPTParser - virtualized conversation', () => {
     expect(turn11).toBeDefined();
     expect(parser.parseNode(turn11!).contentHtml).toContain('Rich pasted user turn 11');
     expect(parser.parseNode(turn11!).contentHtml).toContain('<h2>Details</h2>');
+  });
+
+  it.each([false, true])('keeps the body when file UI skips a window, with persistent reflow=%s', async persistent => {
+    let fileOpened = false;
+    let skipped = false;
+    const { doc, chat } = createVirtualizedDocument(top => {
+      if (fileOpened && (persistent || !skipped) && top > 3000 && top < 4000) {
+        skipped = true;
+        return 2000;
+      }
+      return top;
+    });
+    install(doc);
+    const mountFiles = () => {
+      for (const index of [8, 14]) {
+        const body = chat.querySelector(`[data-testid="conversation-turn-${index}"] .markdown`);
+        if (body && !body.querySelector('a')) body.insertAdjacentHTML('beforeend',
+          `<a download="file-${index}.txt" href="https://chatgpt.com/file-${index}.txt">file-${index}.txt</a>`);
+      }
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(chat, 'scrollTop')!;
+    Object.defineProperty(chat, 'scrollTop', { ...descriptor, set(value) { descriptor.set!.call(chat, value); mountFiles(); } });
+    mountFiles();
+    const beforeFile: number[] = [];
+    const read = vi.spyOn(generated, 'readGeneratedFile').mockImplementation(async file => {
+      beforeFile.push(parser.getMessageNodes().length);
+      fileOpened = true;
+      return { title: file.title, version: 'file', content: 'original' };
+    });
+
+    const load = parser.loadAllMessages.bind(parser);
+    vi.spyOn(parser, 'loadAllMessages').mockImplementation(() => load({ stepDelay: 0, quietPeriod: 0 }));
+    const conversation = await parser.readConversation();
+
+    expect(skipped).toBe(true);
+    expect(beforeFile[0]).toBe(TOTAL);
+    expect(parser.getMessageNodes().map(node => node.getAttribute('data-testid'))).toEqual(
+      Array.from({ length: TOTAL }, (_, index) => `conversation-turn-${index + 1}`)
+    );
+    const titles = read.mock.calls.map(([file]) => file.title);
+    if (persistent) {
+      expect(titles).not.toContain('file-8.txt');
+      expect(conversation.warnings).toContainEqual(expect.stringContaining('could not revisit messages 7, 8'));
+    } else {
+      expect(titles).toContain('file-8.txt');
+      expect(conversation.warnings).toEqual([]);
+    }
   });
 
   it('deduplicates overlapping windows and preserves the caller onStep hook', async () => {

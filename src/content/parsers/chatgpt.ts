@@ -151,6 +151,7 @@ export class ChatGPTParser extends BaseParser {
   private readonly renderedLayouts = new Map<string, string>();
   /** Text length of the live turn each kept snapshot was taken from */
   private readonly snapshotLengths = new Map<string, number>();
+  private readonly enrichedKeys = new Set<string>();
   /** Kept snapshots whose component-rendered answer was never drawn */
   private readonly undrawn = new Set<HTMLElement>();
   private readonly fileArtifacts = new Map<string, ArtifactData>();
@@ -224,6 +225,7 @@ export class ChatGPTParser extends BaseParser {
     this.renderedSignatures.clear();
     this.renderedLayouts.clear();
     this.snapshotLengths.clear();
+    this.enrichedKeys.clear();
     this.undrawn.clear();
     this.imageCache.clear();
     this.fileArtifacts.clear();
@@ -238,38 +240,58 @@ export class ChatGPTParser extends BaseParser {
     this.researchReports.clear();
     this.researchByTurn.clear();
 
-    await super.loadAllMessages({
-      startFromBottom: true,
-      collectAfterRestore: false,
-      anchorWithinViewport: true,
-      isBottomReady: this.conversationRoot.querySelector(VIRTUAL_TURN_SELECTOR)
-        ? container => this.hasMountedBottomTurn(container) : undefined,
-      ...options,
-      root: this.conversationRoot,
-      onWarning: warning => {
-        options.onWarning?.(warning);
-        throw new Error(`ChatGPT: export stopped because history collection is incomplete. ${warning}`);
-      },
-      isLoading: options.isLoading || (() => Array.from(this.getConversationRoot().querySelectorAll('[role="status"]'))
-        .some(node => /이전 메시지 불러오는 중|loading (?:earlier|older|previous) messages/i.test(node.textContent || ''))),
-      onStep: async () => {
-        await this.waitForVisibleAnswers();
-        const root = this.getConversationRoot();
-        const top = root.scrollTop;
-        try {
-          await this.snapshotMountedMessages();
-        } finally {
-          // File viewers and source panels can move the conversation. The
-          // history walker must continue from the window it actually read.
-          if (root.isConnected && root.scrollTop !== top) {
-            root.scrollTop = top;
-            await waitForStable(root, 50, 400, this.getMessageSelector());
+    const warnings: string[] = [];
+    const walk = async (bodyOnly: boolean, retry = false) => {
+      await super.loadAllMessages({
+        startFromBottom: true,
+        collectAfterRestore: false,
+        anchorWithinViewport: true,
+        isBottomReady: this.getConversationRoot().querySelector(VIRTUAL_TURN_SELECTOR)
+          ? container => this.hasMountedBottomTurn(container) : undefined,
+        ...options,
+        // First inventory the body without opening source/file UI. A later UI
+        // reflow must not erase messages that its scroll walk never revisits.
+        anchorToContent: bodyOnly || retry ? false : options.anchorToContent,
+        root: this.conversationRoot,
+        onWarning: warning => {
+          options.onWarning?.(warning);
+          throw new Error(`ChatGPT: export stopped because history collection is incomplete. ${warning}`);
+        },
+        isLoading: options.isLoading || (() => Array.from(this.getConversationRoot().querySelectorAll('[role="status"]'))
+          .some(node => /이전 메시지 불러오는 중|loading (?:earlier|older|previous) messages/i.test(node.textContent || ''))),
+        onStep: async () => {
+          await this.waitForVisibleAnswers();
+          const root = this.getConversationRoot();
+          const top = root.scrollTop;
+          try {
+            await this.snapshotMountedMessages(bodyOnly);
+          } finally {
+            // File viewers and source panels can move the conversation. The
+            // history walker must continue from the window it actually read.
+            if (root.isConnected && root.scrollTop !== top) {
+              root.scrollTop = top;
+              await waitForStable(root, 50, 400, this.getMessageSelector());
+            }
           }
-        }
-        await options.onStep?.();
-        this.getConversationRoot();
-      },
-    });
+          await options.onStep?.();
+          this.getConversationRoot();
+        },
+      });
+      warnings.push(...this.loadingWarnings);
+    };
+    await walk(true);
+    // A source/file panel can change the virtualized range. Retry a missed
+    // body once for enrichment, then report its missing attachments/sources.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await walk(false, attempt > 0);
+      if (this.order.every(key => this.enrichedKeys.has(key))) break;
+    }
+    this.loadingWarnings.length = 0;
+    this.loadingWarnings.push(...new Set(warnings));
+    const missed = this.order.flatMap((key, index) => this.enrichedKeys.has(key) ? [] : [index + 1]);
+    if (missed.length) this.loadingWarnings.push(
+      `ChatGPT: could not revisit messages ${missed.join(', ')} for attachments and sources. Their captured bodies were kept, but attachments and sources may be missing.`
+    );
     this.getConversationRoot();
     // A later mounted window can recover a source popup that was unavailable
     // earlier. Report only failures still unresolved after the complete walk.
@@ -433,7 +455,7 @@ export class ChatGPTParser extends BaseParser {
   }
 
   /** Clone newly mounted turns before ChatGPT unmounts them again. */
-  private async snapshotMountedMessages(): Promise<void> {
+  private async snapshotMountedMessages(bodyOnly = false): Promise<void> {
     const keys: string[] = [];
     const live = this.getLiveMessageNodes();
     // Freeze the WHOLE mounted window synchronously. Reading a file/source
@@ -459,6 +481,11 @@ export class ChatGPTParser extends BaseParser {
       return { node, key, snapshot, rich, length: this.visibleTextLength(node),
         citations: Array.from(node.querySelectorAll<HTMLAnchorElement>('[data-testid="chatgpt-citation"]')) };
     });
+    // The inventory establishes order. A new identity here means it missed
+    // history or the page changed; merging a disjoint window would guess order.
+    if (!bodyOnly && this.collected.size && frozen.some(({ key }) => key !== null && !this.collected.has(key))) {
+      throw new Error('ChatGPT: the body inventory changed while collecting attachments and sources. Please export again.');
+    }
     const pasted = live.flatMap(node => this.extractRole(node) === 'user'
       ? pastedPromptCards(this.attachmentScope(node)).map(card => ({ key: this.getTurnKey(node), card })) : []);
     const researchByNode = new Map<HTMLElement, string[]>();
@@ -491,6 +518,34 @@ export class ChatGPTParser extends BaseParser {
       const key = this.getTurnKey(node);
       if (key === null) throw new Error('ChatGPT: the research report turn has no stable identity.');
       this.researchByTurn.set(key, reports);
+    }
+
+    if (bodyOnly) {
+      for (const { key, snapshot, rich, length } of frozen) {
+        if (key === null) continue;
+        keys.push(key);
+        if (this.collected.has(key) && length < this.snapshotLengths.get(key)!) continue;
+        if (snapshot.querySelector('img[src^="blob:"]')) {
+          snapshot.innerHTML = await inlineImages(snapshot.innerHTML, { cache: this.imageCache, warnings: this.loadingWarnings });
+        }
+        for (const [index, { id, html }] of rich.entries()) {
+          const title = `chatgpt-answer-${id}.html`;
+          this.renderedAnswers.set(id, { title, version: 'rendered', content: html });
+          const marker = snapshot.ownerDocument.createElement('p');
+          marker.setAttribute('data-export-placeholder', '');
+          marker.textContent = `[Artifact: ${title}]`;
+          snapshot.querySelectorAll(DIL_SELECTOR)[index]?.append(marker);
+        }
+        this.appendResearchReports(snapshot, key);
+        const previous = this.collected.get(key);
+        if (previous) this.undrawn.delete(previous);
+        if (rich.some(answer => answer.undrawn)) this.undrawn.add(snapshot);
+        this.collected.set(key, snapshot);
+        this.snapshotKeys.set(snapshot, key);
+        this.snapshotLengths.set(key, length);
+      }
+      this.order = mergeTurnOrder(this.order, keys);
+      return;
     }
 
     const pendingRich = live.flatMap(node => {
@@ -570,12 +625,7 @@ export class ChatGPTParser extends BaseParser {
         marker.textContent = `[Artifact: ${title}]`;
         snapshot.querySelectorAll(DIL_SELECTOR)[index]?.append(marker);
       }
-      const reports = this.researchByTurn.get(key);
-      if (reports?.length) {
-        const body = snapshot.querySelector(this.selectors.content.assistant);
-        if (!body) throw new Error('ChatGPT: the research turn has no assistant content container.');
-        body.insertAdjacentHTML('beforeend', reports.map(html => `<section data-export-research-report>${html}</section>`).join('\n'));
-      }
+      this.appendResearchReports(snapshot, key);
       const clonedCitations = Array.from(snapshot.querySelectorAll<HTMLAnchorElement>('[data-testid="chatgpt-citation"]'));
       for (const [index, citation] of citations.entries()) {
         const cacheKey = `${key}:citation:${index}:${citation.href}:${citation.getAttribute('aria-label')}`;
@@ -607,6 +657,7 @@ export class ChatGPTParser extends BaseParser {
       this.collected.set(key, snapshot);
       this.snapshotKeys.set(snapshot, key);
       this.snapshotLengths.set(key, length);
+      this.enrichedKeys.add(key);
     }
 
     this.order = mergeTurnOrder(this.order, keys);
@@ -634,6 +685,14 @@ export class ChatGPTParser extends BaseParser {
         }
       }
     }
+  }
+
+  private appendResearchReports(snapshot: HTMLElement, key: string): void {
+    const reports = this.researchByTurn.get(key);
+    if (!reports?.length) return;
+    const body = snapshot.querySelector(this.selectors.content.assistant);
+    if (!body) throw new Error('ChatGPT: the research turn has no assistant content container.');
+    body.insertAdjacentHTML('beforeend', reports.map(html => `<section data-export-research-report>${html}</section>`).join('\n'));
   }
 
   /** Characters a reader sees in a turn, leaving out screen reader labels. */

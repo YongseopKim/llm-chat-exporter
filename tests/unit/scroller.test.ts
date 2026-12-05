@@ -429,5 +429,18 @@ describe('scrollToLoadAll', () => {
 
       expect(seen[1]).toBe(50000 - 900);
     });
+
+    it('can inventory every viewport without jumping to a tall message top', async () => {
+      const chat = document.getElementById('chat') as HTMLElement;
+      makeScrollable(chat, { scrollHeight: 100000, clientHeight: 1000, scrollTop: 99000 });
+      placeAt(chat, 0);
+      placeAt(chat.querySelector('.msg') as Element, -30000);
+      const seen: number[] = [];
+      await scrollToLoadAll({
+        stepDelay: 0, maxSteps: 1, contentSelector: '.msg', anchorToContent: false,
+        onStep: () => { seen.push(chat.scrollTop); },
+      });
+      expect(seen[1]).toBe(99000 - 900);
+    });
   });
 });

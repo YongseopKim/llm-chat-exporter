@@ -31,6 +31,16 @@ it('does not append an out-of-order live window after collection has finished', 
   expect(parser.getMessageNodes().map(n => parser.parseNode(n).contentHtml)).toEqual(['First', 'Second']);
 });
 
+it('refuses an unknown message appearing during enrichment instead of guessing its position', async () => {
+  document.body.innerHTML = '<main>' + turn('known', '<a download="report.txt" href="https://chatgpt.com/report.txt">report.txt</a>') + '</main>';
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(generated, 'readGeneratedFile').mockImplementation(async () => {
+    document.querySelector('main')!.insertAdjacentHTML('beforeend', turn('unseen', 'Previously unseen answer'));
+    return { title: 'report.txt', version: 'file', content: 'original' };
+  });
+  await expect(new ChatGPTParser().loadAllMessages({ timeout: 0 })).rejects.toThrow('body inventory changed');
+});
+
 
 it('retries a temporarily unavailable generated file when its turn is seen again', async () => {
   document.body.innerHTML = '<main>' + turn('file-answer', '<a download="report.txt" href="https://chatgpt.com/report.txt">report.txt</a>') + '</main>';

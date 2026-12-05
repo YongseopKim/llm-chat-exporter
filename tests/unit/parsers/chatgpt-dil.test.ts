@@ -264,7 +264,9 @@ describe('ChatGPT rich response rendering', () => {
     expect(md).toContain('Wallet A');
     expect(result.artifacts).toHaveLength(1);
     expect(result.artifacts![0].content).toContain('Wallet A');
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.stringContaining('could not revisit messages 1 for attachments and sources'),
+    ]);
   });
 
   it('warns about an answer whose element was empty at every stop', async () => {
