@@ -99,6 +99,9 @@ export interface ScrollOptions {
    */
   onStep?: () => void | Promise<void>;
 
+  /** A restored viewport is not necessarily adjacent to the collected history. */
+  collectAfterRestore?: boolean;
+
   /** Wait when no scroll container is found, in ms. Default: 1000 */
   timeout?: number;
 
@@ -455,6 +458,6 @@ export async function scrollToLoadAll(options: ScrollOptions = {}): Promise<void
     refreshContainer();
     container.scrollTop = originalTop;
     await waitForStable(container, quietPeriod, stepDelay, contentSelector);
-    await onStep?.();
+    if (options.collectAfterRestore !== false) await onStep?.();
   }
 }

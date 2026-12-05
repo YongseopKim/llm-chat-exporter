@@ -905,3 +905,42 @@ read properties of undefined (reading 'success')`. The loader
 (`src/content-script-loader.ts`) injects unless this build answers its ping,
 and an export that still gets no answer returns an error that says to reload
 the extension.
+
+### Bounded Export And Recovery Priority (2026-12-05)
+
+The user's requested direction, quoted verbatim: "너가 컨트롤 가능한 크기를 정하고 그 다음에 얘를 몇개로 나누고 그걸 파일 하나 단위로 뽑는거야."
+Apply bounded export output to every supported platform. The implementation
+uses one prompt and its next answer per unit, or one unpaired message, with a
+1 MiB UTF-8 limit per conversation data file. This numeric limit was chosen
+by the agent during implementation, not specified by the user. Oversized units
+use ordered text fragments; keep the original message boundaries on reassembly.
+
+The user also said: "첨부파일을 굳이 jsonl에 안 넣어도 된다고 생각함. jsonl 위치한 곳에 같이 있는 것만으로도 충분함."
+The keyboard shortcut writes native attachment bytes beside the JSONL files,
+with numbered filename prefixes to distinguish same-name versions. JSONL
+metadata maps original titles to those relative paths; it carries no attachment
+payloads. Rendered HTML remains a rendered capture, not original source.
+
+A per-export folder contains the data files, attachments, README.txt, restore.py,
+and manifest.json. The manifest records byte lengths, SHA-256 hashes, completion
+and content warnings. Chrome download acceptance is not completion: acknowledge
+a file only after downloads.search reports it complete at the requested path
+and size. Save sequentially. Retry the same shortcut in the same tab to resume
+a failed file; retain completed files and pending state. Reloading the tab loses
+the in-memory resume state, while disk files remain. The optional restore.py
+verifies the manifest and files before joining conversation text; it leaves
+attachments separate. Legacy programmatic EXPORT_CONVERSATION requests without
+format: 'parts' still return the previous inline JSONL for compatibility.
+
+The parser still gathers the conversation before output begins. The file size
+limit bounds serialized conversation files, not parser memory or attachment
+size. Resume currently covers file saving, not interrupted history collection.
+Do not describe this as persistent, per-turn source collection or claim that
+complete download status proves content completeness.
+
+For the immediate recovery task, the user said: "합쳐서 원문 내용이 나오면 나는 우선 됨."
+Merge available exports without discarding differing source versions, verify
+message identity and order against the live page, and enumerate recovered and
+missing attachments, including files available inside ZIPs. Distinguish a file
+reference, readable text, and original download bytes. Report precisely which
+uploads the user can download to fill gaps before resuming exporter changes.

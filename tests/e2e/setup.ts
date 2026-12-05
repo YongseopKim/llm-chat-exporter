@@ -5,10 +5,13 @@
 
 import puppeteer, { Browser, Page } from 'puppeteer';
 import path from 'path';
+import fs from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const downloadProfiles = new WeakMap<Browser, string>();
 
 /**
  * Whether the test Chrome runs without a window
@@ -68,12 +71,22 @@ export const SAFE_CONTENT_FRAME_SHIM = `<!DOCTYPE html><html><head><meta charset
 /**
  * Chrome Extension이 로드된 브라우저 인스턴스 생성
  */
-export async function setupBrowser(): Promise<Browser> {
+export async function setupBrowser(downloadPath?: string): Promise<Browser> {
+  // CDP's download override bypasses extension filename suggestions. Use a
+  // fresh profile preference when testing actual chrome.downloads paths.
+  const profile = downloadPath ? fs.mkdtempSync(path.join(os.tmpdir(), 'export-test-profile-')) : undefined;
+  if (profile) {
+    fs.mkdirSync(path.join(profile, 'Default'));
+    fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({ download: {
+      default_directory: downloadPath, prompt_for_download: false,
+    } }));
+  }
   // Extension 디렉토리 경로 (프로젝트 루트)
   const extensionPath = path.resolve(__dirname, '../../');
 
   const browser = await puppeteer.launch({
     headless: HEADLESS,
+    ...(profile ? { userDataDir: profile } : {}),
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
@@ -82,6 +95,7 @@ export async function setupBrowser(): Promise<Browser> {
     ],
   });
 
+  if (profile) downloadProfiles.set(browser, profile);
   return browser;
 }
 
@@ -136,5 +150,7 @@ export function getDummyHtml(platform: 'chatgpt' | 'claude' | 'gemini'): string 
 export async function closeBrowser(browser: Browser): Promise<void> {
   if (browser) {
     await browser.close();
+    const profile = downloadProfiles.get(browser);
+    if (profile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 }

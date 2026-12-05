@@ -148,12 +148,14 @@ export class ChatGPTParser extends BaseParser {
 
   private readonly renderedAnswers = new Map<string, ArtifactData>();
   private readonly renderedSignatures = new Map<string, string>();
+  private readonly renderedLayouts = new Map<string, string>();
   /** Text length of the live turn each kept snapshot was taken from */
   private readonly snapshotLengths = new Map<string, number>();
   /** Kept snapshots whose component-rendered answer was never drawn */
   private readonly undrawn = new Set<HTMLElement>();
   private readonly fileArtifacts = new Map<string, ArtifactData>();
-  private readonly attemptedFiles = new Set<string>();
+  private readonly attemptedFiles = new Map<string, number>();
+  private readonly fileFailures = new Map<string, string>();
   private readonly fileTitlesByTurn = new Map<string, Map<string, string>>();
   private readonly expandedFileLists = new Set<string>();
   private readonly imageCache = new Map<string, Promise<string | null>>();
@@ -220,11 +222,13 @@ export class ChatGPTParser extends BaseParser {
     this.pastedPrompts.clear();
     this.renderedAnswers.clear();
     this.renderedSignatures.clear();
+    this.renderedLayouts.clear();
     this.snapshotLengths.clear();
     this.undrawn.clear();
     this.imageCache.clear();
     this.fileArtifacts.clear();
     this.attemptedFiles.clear();
+    this.fileFailures.clear();
     this.fileTitlesByTurn.clear();
     this.expandedFileLists.clear();
     this.richSources.clear();
@@ -236,6 +240,7 @@ export class ChatGPTParser extends BaseParser {
 
     await super.loadAllMessages({
       startFromBottom: true,
+      collectAfterRestore: false,
       anchorWithinViewport: true,
       isBottomReady: this.conversationRoot.querySelector(VIRTUAL_TURN_SELECTOR)
         ? container => this.hasMountedBottomTurn(container) : undefined,
@@ -249,7 +254,18 @@ export class ChatGPTParser extends BaseParser {
         .some(node => /이전 메시지 불러오는 중|loading (?:earlier|older|previous) messages/i.test(node.textContent || ''))),
       onStep: async () => {
         await this.waitForVisibleAnswers();
-        await this.snapshotMountedMessages();
+        const root = this.getConversationRoot();
+        const top = root.scrollTop;
+        try {
+          await this.snapshotMountedMessages();
+        } finally {
+          // File viewers and source panels can move the conversation. The
+          // history walker must continue from the window it actually read.
+          if (root.isConnected && root.scrollTop !== top) {
+            root.scrollTop = top;
+            await waitForStable(root, 50, 400, this.getMessageSelector());
+          }
+        }
         await options.onStep?.();
         this.getConversationRoot();
       },
@@ -257,7 +273,7 @@ export class ChatGPTParser extends BaseParser {
     this.getConversationRoot();
     // A later mounted window can recover a source popup that was unavailable
     // earlier. Report only failures still unresolved after the complete walk.
-    this.loadingWarnings.push(...Array.from(this.citationFailures.values(), failure => failure.warning));
+    this.loadingWarnings.push(...Array.from(this.citationFailures.values(), failure => failure.warning), ...this.fileFailures.values());
   }
 
   /**
@@ -300,27 +316,11 @@ export class ChatGPTParser extends BaseParser {
    * the project's "keep empty assistant messages" decision.
    */
   override getMessageNodes(): HTMLElement[] {
-    const live = this.getLiveMessageNodes();
-    if (this.collected.size === 0) {
-      return live;
-    }
-
-    const merged = new Map(this.collected);
-    const liveKeys: string[] = [];
-    for (const node of live) {
-      const key = this.getTurnKey(node);
-      if (key === null) {
-        // Unknown DOM shape: returning the live DOM is safer than guessing an
-        // order that could silently interleave unrelated messages.
-        return live;
-      }
-      liveKeys.push(key);
-      if (!merged.has(key)) merged.set(key, node);
-    }
-
-    return mergeTurnOrder(this.order, liveKeys)
-      .map((key) => merged.get(key))
-      .filter((node): node is HTMLElement => node !== undefined);
+    // Once collection exists, never merge the restored viewport into it.
+    // That window is not necessarily adjacent to the last history window.
+    return this.collected.size
+      ? this.order.map(key => this.collected.get(key)).filter((node): node is HTMLElement => !!node)
+      : this.getLiveMessageNodes();
   }
 
   /** Return currently mounted, non-scaffold ChatGPT turns. */
@@ -365,7 +365,7 @@ export class ChatGPTParser extends BaseParser {
   }
 
   private async snapshotGeneratedFiles(node: HTMLElement, key: string): Promise<string> {
-    const mountedNode = () => node.isConnected ? node
+    const mountedNode = () => node.isConnected && this.getTurnKey(node) === key ? node
       : this.getLiveMessageNodes().find(candidate => this.getTurnKey(candidate) === key);
     const titles = this.fileTitlesByTurn.get(key) ?? new Map<string, string>();
     this.fileTitlesByTurn.set(key, titles);
@@ -407,8 +407,9 @@ export class ChatGPTParser extends BaseParser {
 
       for (const file of files.values()) {
         const fileKey = `${key}:${file.title}:${file.link?.href || ''}`;
-        if (this.attemptedFiles.has(fileKey)) continue;
-        this.attemptedFiles.add(fileKey);
+        const attempts = this.attemptedFiles.get(fileKey) ?? 0;
+        if (this.fileArtifacts.has(fileKey) || attempts >= 2) continue;
+        this.attemptedFiles.set(fileKey, attempts + 1);
         titles.set(file.title, file.title);
         try {
           // A previous download can rerender the remaining cards. Resolve
@@ -417,9 +418,10 @@ export class ChatGPTParser extends BaseParser {
           const liveFile = current && generatedFiles(current).find(candidate => candidate.title === file.title);
           const artifact = await readGeneratedFile(liveFile ?? file, 'ChatGPT');
           this.fileArtifacts.set(fileKey, artifact);
+          this.fileFailures.delete(fileKey);
           titles.set(file.title, artifact.title);
         } catch (error) {
-          this.loadingWarnings.push(`ChatGPT: could not export generated file "${file.title}": ${(error as Error).message}`);
+          this.fileFailures.set(fileKey, `ChatGPT: could not export generated file "${file.title}": ${(error as Error).message}`);
         }
       }
     } finally {
@@ -434,6 +436,29 @@ export class ChatGPTParser extends BaseParser {
   private async snapshotMountedMessages(): Promise<void> {
     const keys: string[] = [];
     const live = this.getLiveMessageNodes();
+    // Freeze the WHOLE mounted window synchronously. Reading a file/source
+    // below can unmount, clear, or reuse any later node in this same window.
+    const frozen = live.map(node => {
+      const key = this.getTurnKey(node);
+      const scope = this.attachmentScope(node);
+      const snapshot = scope === node ? node.cloneNode(true) as HTMLElement
+        : (scope.cloneNode(true) as HTMLElement).children[Array.from(scope.children).indexOf(node)] as HTMLElement;
+      const rich = Array.from(node.querySelectorAll<HTMLElement>(DIL_SELECTOR)).map((element, index) => {
+        const id = element.getAttribute('data-dil-message-id') || `${key}-${index}`;
+        const ancestors: string[] = [];
+        for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+          ancestors.push(`${parent.className}:${parent.getAttribute('style')}:${parent.getAttribute('data-theme')}`);
+        }
+        const signature = JSON.stringify([element.outerHTML, element.getBoundingClientRect().width, ancestors]);
+        if (this.renderedSignatures.get(id) !== signature) {
+          this.renderedLayouts.set(id, captureDilHtml(element));
+          this.renderedSignatures.set(id, signature);
+        }
+        return { element, id, undrawn: isUndrawnRichAnswer(element), html: this.renderedLayouts.get(id)! };
+      });
+      return { node, key, snapshot, rich, length: this.visibleTextLength(node),
+        citations: Array.from(node.querySelectorAll<HTMLAnchorElement>('[data-testid="chatgpt-citation"]')) };
+    });
     const pasted = live.flatMap(node => this.extractRole(node) === 'user'
       ? pastedPromptCards(this.attachmentScope(node)).map(card => ({ key: this.getTurnKey(node), card })) : []);
     const researchByNode = new Map<HTMLElement, string[]>();
@@ -506,8 +531,7 @@ export class ChatGPTParser extends BaseParser {
       }
     }
 
-    for (const node of live) {
-      const key = this.getTurnKey(node);
+    for (const { node, key, snapshot, rich: frozenRich, length, citations } of frozen) {
       if (key === null) {
         // Nothing identifies this window, so it cannot be merged into the
         // order; the live DOM is what getMessageNodes falls back to.
@@ -519,11 +543,7 @@ export class ChatGPTParser extends BaseParser {
       // ChatGPT has not finished drawing, never the newer content. Measured
       // 2026-12-01: an answer element was empty (no children, height 0) at
       // one stop, and that snapshot replaced the full one taken earlier.
-      const length = this.visibleTextLength(node);
       if (this.collected.has(key) && length < this.snapshotLengths.get(key)!) continue;
-      const scope = this.attachmentScope(node);
-      const snapshot = scope === node ? node.cloneNode(true) as HTMLElement
-        : (scope.cloneNode(true) as HTMLElement).children[Array.from(scope.children).indexOf(node)] as HTMLElement;
       // A generated blob URL can be revoked when its answer unmounts. Read its
       // bytes while mounted, before the scroll walk detaches this window.
       if (snapshot.querySelector('img[src^="blob:"]')) {
@@ -531,9 +551,7 @@ export class ChatGPTParser extends BaseParser {
       }
       const fileMarkers = this.extractRole(node) === 'assistant' ? await this.snapshotGeneratedFiles(node, key) : '';
       if (fileMarkers) snapshot.insertAdjacentHTML('beforeend', fileMarkers);
-      const richAnswers = Array.from(node.querySelectorAll<HTMLElement>(DIL_SELECTOR));
-      for (const [index, rich] of richAnswers.entries()) {
-        const id = rich.getAttribute('data-dil-message-id') || `${key}-${index}`;
+      for (const [index, { id, html }] of frozenRich.entries()) {
         const title = `chatgpt-answer-${id}.html`;
         const applySources = (target: HTMLElement) => {
           const badges = target.querySelectorAll<HTMLElement>('[data-d-component="popover-trigger"]');
@@ -543,21 +561,10 @@ export class ChatGPTParser extends BaseParser {
         };
         const clonedRich = snapshot.querySelectorAll<HTMLElement>(DIL_SELECTOR)[index];
         if (clonedRich) applySources(clonedRich);
-        // The walk revisits mounted answers. Reuse their resolved layout only
-        // while content, viewport width, inherited theme and sources match.
-        const ancestors: string[] = [];
-        for (let parent = rich.parentElement; parent; parent = parent.parentElement) {
-          ancestors.push(`${parent.className}:${parent.getAttribute('style')}:${parent.getAttribute('data-theme')}`);
-        }
-        const signature = JSON.stringify([rich.outerHTML, rich.getBoundingClientRect().width,
-          ancestors, this.richSources.get(id)?.groups, fileMarkers]);
-        if (this.renderedSignatures.get(id) !== signature) {
-          const artifactDoc = new DOMParser().parseFromString(captureDilHtml(rich), 'text/html');
-          applySources(artifactDoc.body);
-          if (fileMarkers) artifactDoc.body.insertAdjacentHTML('beforeend', fileMarkers);
-          this.renderedAnswers.set(id, { title, version: 'rendered', content: '<!DOCTYPE html>\n' + artifactDoc.documentElement.outerHTML });
-          this.renderedSignatures.set(id, signature);
-        }
+        const artifactDoc = new DOMParser().parseFromString(html, 'text/html');
+        applySources(artifactDoc.body);
+        if (fileMarkers) artifactDoc.body.insertAdjacentHTML('beforeend', fileMarkers);
+        this.renderedAnswers.set(id, { title, version: 'rendered', content: '<!DOCTYPE html>\n' + artifactDoc.documentElement.outerHTML });
         const marker = node.ownerDocument.createElement('p');
         marker.setAttribute('data-export-placeholder', '');
         marker.textContent = `[Artifact: ${title}]`;
@@ -569,7 +576,6 @@ export class ChatGPTParser extends BaseParser {
         if (!body) throw new Error('ChatGPT: the research turn has no assistant content container.');
         body.insertAdjacentHTML('beforeend', reports.map(html => `<section data-export-research-report>${html}</section>`).join('\n'));
       }
-      const citations = Array.from(node.querySelectorAll<HTMLAnchorElement>('[data-testid="chatgpt-citation"]'));
       const clonedCitations = Array.from(snapshot.querySelectorAll<HTMLAnchorElement>('[data-testid="chatgpt-citation"]'));
       for (const [index, citation] of citations.entries()) {
         const cacheKey = `${key}:citation:${index}:${citation.href}:${citation.getAttribute('aria-label')}`;
@@ -597,7 +603,7 @@ export class ChatGPTParser extends BaseParser {
       }
       const previous = this.collected.get(key);
       if (previous) this.undrawn.delete(previous);
-      if (richAnswers.some(isUndrawnRichAnswer)) this.undrawn.add(snapshot);
+      if (frozenRich.some(rich => rich.undrawn)) this.undrawn.add(snapshot);
       this.collected.set(key, snapshot);
       this.snapshotKeys.set(snapshot, key);
       this.snapshotLengths.set(key, length);

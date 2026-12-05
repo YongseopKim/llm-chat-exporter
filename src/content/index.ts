@@ -4,6 +4,7 @@
  */
 
 import { ParserFactory } from './parsers/factory';
+import { ExportSession } from './export-parts';
 import { buildJsonl } from './serializer';
 import { getPlatformName } from '../utils/background-utils';
 import { exportMessageType, pingMessageType, type ExportResponse } from '../content-script-loader';
@@ -13,6 +14,7 @@ declare const __LLM_CHAT_EXPORTER_BUILD_ID__: string;
 
 interface ExportMessage {
   type: 'EXPORT_CONVERSATION';
+  format?: 'parts';
 }
 
 interface PingMessage {
@@ -27,6 +29,7 @@ declare global {
     __llmChatExporterBuilds__?: Set<string>;
     /** Shared by injected builds so only one parser can manipulate this tab. */
     __llmChatExporterExportInProgress__?: boolean;
+    __llmChatExporterPendingSession__?: ExportSession;
   }
 }
 
@@ -34,7 +37,16 @@ declare global {
  * Main export function
  * Reads the conversation through the platform's parser and serializes it
  */
-async function exportConversation(): Promise<ExportResponse> {
+async function exportConversation(parts = false): Promise<ExportResponse> {
+  const pending = window.__llmChatExporterPendingSession__;
+  if (parts && pending) {
+    if (pending.metadata.url !== window.location.href) {
+      throw new Error('An interrupted export belongs to another conversation. Return to that conversation to resume, or reload this tab to start a new export.');
+    }
+    await pending.run();
+    delete window.__llmChatExporterPendingSession__;
+    return { success: true, folder: pending.folder, messageCount: pending.conversation.messages.length, warnings: pending.getWarnings() };
+  }
   const started = performance.now();
   console.log('LLM Chat Exporter: Starting export...');
 
@@ -61,14 +73,25 @@ async function exportConversation(): Promise<ExportResponse> {
 
   console.log(`LLM Chat Exporter: Found ${conversation.messages.length} messages`);
 
-  const jsonl = await buildJsonl(conversation.messages, {
+  const metadata: ExportMetadata = {
     platform: getPlatformName(window.location.href) as ExportMetadata['platform'],
     url: window.location.href,
     exported_at: new Date().toISOString(),
     ...(conversation.title && { title: conversation.title }),
     ...(conversation.project && { project: conversation.project }),
     ...(conversation.warnings.length > 0 && { warnings: conversation.warnings }),
-  }, conversation.artifacts);
+  };
+  if (parts) {
+    const session = new ExportSession(conversation, metadata, async (path, data, options) => {
+      const response = await chrome.runtime.sendMessage({ type: 'SAVE_EXPORT_PART', filename: `${session.folder}/${path}`, data, encoding: options?.encoding });
+      if (!response?.success) throw new Error(response?.error || 'The export file was not acknowledged. Retry the shortcut in this tab.');
+    });
+    window.__llmChatExporterPendingSession__ = session;
+    await session.run();
+    delete window.__llmChatExporterPendingSession__;
+    return { success: true, folder: session.folder, messageCount: conversation.messages.length, warnings: session.getWarnings() };
+  }
+  const jsonl = await buildJsonl(conversation.messages, metadata, conversation.artifacts);
 
   const warnings: string[] = JSON.parse(jsonl.split('\n')[0]).warnings ?? [];
   for (const warning of warnings) console.warn(`LLM Chat Exporter: ${warning}`);
@@ -111,7 +134,7 @@ if (!window.__llmChatExporterBuilds__.has(__LLM_CHAT_EXPORTER_BUILD_ID__)) {
         window.__llmChatExporterExportInProgress__ = true;
         console.log('LLM Chat Exporter: Export request received');
 
-        exportConversation()
+        exportConversation(message.format === 'parts')
           .finally(() => { delete window.__llmChatExporterExportInProgress__; })
           .then(sendResponse)
           .catch((error) => {

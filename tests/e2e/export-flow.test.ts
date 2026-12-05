@@ -713,6 +713,54 @@ describe('E2E: Export Flow', () => {
     }
   }, 30000);
 
+  it('saves bounded conversation files and native attachments through real Chrome downloads', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'export-download-'));
+    const browser = await setupBrowser(directory);
+    const page = await createPage(browser);
+    const url = 'https://chatgpt.com/c/parts-download-regression';
+    await page.setRequestInterception(true);
+    const intercept = (request: HTTPRequest) => {
+      if (request.url() === url) void request.respond({ status: 200, contentType: 'text/html', body:
+        getCurrentChatGptHtml().replace('<p>First answer</p>', '<div data-dil-message-id="native-answer"><p>First answer</p><a download="raw.bin" href="https://chatgpt.com/export-test-file.bin">raw.bin</a></div>') });
+      else if (request.url() === 'https://chatgpt.com/export-test-file.bin') void request.respond({ status: 200, contentType: 'application/octet-stream', body: Buffer.from([0,255,128,0,1,2,3]) });
+      else void request.abort();
+    };
+    page.on('request', intercept);
+    try {
+      await page.goto(url, { waitUntil: 'load' });
+      const target = await browser.waitForTarget(t => t.type() === 'service_worker' && t.url().startsWith('chrome-extension://'));
+      const worker = (await target.worker())!;
+      const response = await worker.evaluate(async (url) => {
+        const [tab] = await chrome.tabs.query({ url });
+        await chrome.scripting.executeScript({ target: { tabId: tab.id! }, files: ['dist/content.js'] });
+        return await chrome.tabs.sendMessage(tab.id!, { type: 'EXPORT_CONVERSATION', format: 'parts' });
+      }, url);
+      expect(response.success, response.error).toBe(true);
+      const root = path.join(directory, response.folder);
+      const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+      expect(manifest.status).toBe('complete');
+      expect(manifest.message_count).toBe(4);
+      const messages = manifest.units.filter((u: any) => u.kind === 'messages').flatMap((u: any) =>
+        u.parts.flatMap((p: any) => fs.readFileSync(path.join(root, p.path), 'utf8').split('\n').map(l => JSON.parse(l))).filter((r: any) => r.role));
+      expect(messages.map((m: any) => m.content)).toEqual(['First prompt', expect.stringContaining('First answer'), 'Second prompt', expect.stringContaining('Second answer')]);
+      const artifacts = manifest.units.filter((u: any) => u.kind === 'artifact');
+      expect(artifacts).toHaveLength(2);
+      const binary = artifacts.find((a: any) => a.title === 'raw.bin');
+      expect(fs.readFileSync(path.join(root, binary.parts[0].path))).toEqual(Buffer.from([0,255,128,0,1,2,3]));
+      expect(fs.readFileSync(path.join(root, artifacts[0].parts[0].path), 'utf8')).toContain('First answer');
+      expect(artifacts[0].parts[0].path).toMatch(/\.html$/);
+      for (const unit of manifest.units) for (const part of unit.parts) {
+        expect(part.saved).toBe(true);
+        expect(fs.statSync(path.join(root, part.path)).size).toBe(part.bytes);
+      }
+    } finally {
+      page.off('request', intercept);
+      await page.setRequestInterception(false);
+      await closeBrowser(browser);
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it('should export the current ChatGPT DOM through the loaded extension', async () => {
     await page.setRequestInterception(true);
     const intercept = (request: HTTPRequest) => {

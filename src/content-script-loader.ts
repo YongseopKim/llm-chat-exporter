@@ -1,6 +1,8 @@
 export interface ExportResponse {
   success: boolean;
   data?: string;
+  /** Folder containing bounded data files and their manifest. */
+  folder?: string;
   error?: string;
   /** A duplicate request was refused; the original export is still running. */
   inProgress?: boolean;

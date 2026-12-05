@@ -3,6 +3,7 @@
  * 단축키 이벤트를 리스닝하고 Content Script와 통신
  */
 
+import { saveExportPart } from './export-download';
 import { isSupportedUrl, generateFilename } from './utils/background-utils';
 import { collectGeneratedDownload } from './generated-download';
 import { collectRichSources } from './chatgpt-rich-sources';
@@ -18,6 +19,22 @@ import {
 } from './content-script-loader';
 
 declare const __LLM_CHAT_EXPORTER_BUILD_ID__: string;
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type !== 'SAVE_EXPORT_PART') return false;
+  if (sender.frameId !== 0 || !sender.tab?.id || !sender.url || !sender.tab.url
+      || !isSupportedUrl(sender.url) || new URL(sender.url).origin !== new URL(sender.tab.url).origin
+      || new URL(sender.url).pathname !== new URL(sender.tab.url).pathname
+      || typeof message.filename !== 'string' || typeof message.data !== 'string') {
+    sendResponse({ success: false, error: 'Export parts must come from their conversation.' });
+    return false;
+  }
+  saveExportPart(message.filename, message.data, message.encoding).then(
+    () => sendResponse({ success: true }),
+    error => sendResponse({ success: false, error: error.message }),
+  );
+  return true;
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type !== 'READ_GENERATED_DOWNLOAD') return false;
@@ -171,7 +188,7 @@ async function downloadJsonl(data: string, url: string): Promise<void> {
  */
 async function executeContentScript(tabId: number): Promise<ExportResponse> {
   return executeVersionedContentScript(tabId, __LLM_CHAT_EXPORTER_BUILD_ID__, {
-    sendMessage: (targetTabId, message) => chrome.tabs.sendMessage(targetTabId, message),
+    sendMessage: (targetTabId, message) => chrome.tabs.sendMessage(targetTabId, { ...message, ...(message.type.startsWith('EXPORT_CONVERSATION:') ? { format: 'parts' } : {}) }),
     inject: async (targetTabId) => {
       await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
@@ -225,7 +242,16 @@ chrome.commands.onCommand.addListener(async (command) => {
       return;
     }
 
-    if (response.success && response.data) {
+    if (response.success && response.folder) {
+      const warnings = response.warnings ?? [];
+      chrome.notifications.create({
+        type: 'basic', iconUrl: 'icons/icon48.png',
+        title: warnings.length ? 'Exported with warnings' : 'Export Successful',
+        message: `Saved ${response.messageCount ?? 0} messages in ${response.folder}. Attachments are saved beside the JSONL files.`
+          + (warnings.length ? `\n${warnings.join('\n')}` : ''),
+        priority: warnings.length ? 2 : 1,
+      });
+    } else if (response.success && response.data) {
       // Success: download JSONL data
       await downloadJsonl(response.data, tab.url);
       console.log('Export completed successfully');
