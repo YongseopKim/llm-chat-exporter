@@ -41,6 +41,11 @@ export async function readGeneratedDownload(token: string, title: string, frameR
           && !!control.closest('[data-testid="assistant-message"] [data-attachment][data-variant="file"]')
           && [`${title} 다운로드`, `Download ${title}`, `${title} Download`].includes(label);
       }
+      if (origin === 'https://chatgpt.com' && label === '다운로드') {
+        const panel = control.closest('[role="tabpanel"][data-app-shell-tab-panel-controller="right"]');
+        return control.matches('header button:not(:disabled)') && panel?.getAttribute('aria-label') === title
+          && !!panel.getAttribute('data-tab-id')?.startsWith('chatgpt-file:');
+      }
       if (zipLink) {
         return /^Open\s+.+\(\.zip\)$/i.test(label) && !!control.closest('[data-content-search-unit-key$=":assistant"]');
       }

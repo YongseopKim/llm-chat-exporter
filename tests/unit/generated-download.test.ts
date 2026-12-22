@@ -72,3 +72,20 @@ it('preserves a page download error across the scripting result boundary', async
   vi.mocked(chrome.scripting.executeScript).mockResolvedValue([{ frameId: 0, result: { error: 'Generated file download failed (HTTP 404).' } }]);
   await expect(collectGeneratedDownload(7, token, 'missing.py')).rejects.toThrow('HTTP 404');
 });
+
+it('accepts 다운로드 only in the named ChatGPT viewer header', async () => {
+  const { doc, control, restored } = fixture();
+  control.setAttribute('aria-label', '다운로드');
+  control.onclick = () => {
+    const link = doc.createElement('a');
+    link.href = URL.createObjectURL(new Blob(['# original'], { type: 'text/markdown' }));
+    link.download = 'report.md';
+    link.click();
+  };
+  expect(await readGeneratedDownload(token, 'report.md')).toHaveProperty('error');
+  doc.body.insertAdjacentHTML('beforeend', '<div role="tabpanel" data-app-shell-tab-panel-controller="right" aria-label="report.md" data-tab-id="chatgpt-file:test:answer:0:report.md"><header></header></div>');
+  doc.querySelector('header')!.append(control);
+  expect(await readGeneratedDownload(token, 'wrong.md')).toHaveProperty('error');
+  expect(await readGeneratedDownload(token, 'report.md')).toMatchObject({ title: 'report.md', base64: btoa('# original') });
+  restored();
+});

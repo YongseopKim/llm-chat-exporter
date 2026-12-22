@@ -27,6 +27,7 @@ import { inlineImages } from '../converter';
 import { waitForDom } from './dom-wait';
 import { DIL_SELECTOR, normalizeDil, captureDilHtml } from './chatgpt-dil';
 import { generatedFiles, readGeneratedFile, fileMarkersHtml, displayedFilename, type GeneratedFile } from './generated-files';
+import { libraryFiles, readLibraryFile } from './chatgpt-library-file';
 import { pastedPromptCards, readPastedPrompt } from './chatgpt-pasted-prompt';
 
 /**
@@ -391,6 +392,7 @@ export class ChatGPTParser extends BaseParser {
       : this.getLiveMessageNodes().find(candidate => this.getTurnKey(candidate) === key);
     const titles = this.fileTitlesByTurn.get(key) ?? new Map<string, string>();
     this.fileTitlesByTurn.set(key, titles);
+    for (const [id, file] of libraryFiles(node)) titles.set(id, file.title);
     const files = new Map<string, GeneratedFile>();
     const add = (file: GeneratedFile) => files.set(file.title, file);
     generatedFiles(node).forEach(add);
@@ -664,6 +666,26 @@ export class ChatGPTParser extends BaseParser {
     // The viewer can resize the conversation and unmount messages. Clone the
     // whole window before opening it, then put the scroll walk back in place.
     const root = this.getConversationRoot();
+    // Library citations open a side panel. Read normal file cards first, then
+    // resolve each citation again in case a previous viewer remounted its turn.
+    for (const { key, snapshot } of frozen) {
+      if (key === null || this.extractRole(snapshot) !== 'assistant') continue;
+      for (const [id, file] of libraryFiles(snapshot)) {
+        const fileKey = JSON.stringify([key, id]);
+        const attempts = this.attemptedFiles.get(fileKey) ?? 0;
+        if (this.fileArtifacts.has(fileKey) || attempts >= 2) continue;
+        const mounted = this.getLiveMessageNodes().find(candidate => this.getTurnKey(candidate) === key);
+        const current = mounted && libraryFiles(mounted).get(id);
+        try {
+          if (!current) throw new Error('The file citation is no longer mounted.');
+          this.attemptedFiles.set(fileKey, attempts + 1);
+          this.fileArtifacts.set(fileKey, await readLibraryFile(current));
+          this.fileFailures.delete(fileKey);
+        } catch (error) {
+          this.fileFailures.set(fileKey, `ChatGPT: could not export cited file "${file.title}": ${(error as Error).message}`);
+        }
+      }
+    }
     for (const { key, card } of pasted) {
       if (key === null) continue;
       const prompts = this.pastedPrompts.get(key) ?? new Map<number, PastedPrompt>();

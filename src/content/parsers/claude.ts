@@ -493,6 +493,72 @@ async function fillPageCitations(branch: ApiMessage[]): Promise<Set<string>> {
   return citedNothing;
 }
 
+// Rendered chips have no Markdown offsets. Match their preceding text to one
+// position within the same answer, retaining offsets into the unmodified text.
+function citationContext(text: string) {
+  let normalized = '';
+  const offsets: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (/[\s*_`~\u200b]/.test(char)) continue;
+    normalized += char.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+    offsets.push(i + 1);
+  }
+  return { normalized, offsets };
+}
+
+function fillVisibleCitations(branch: ApiMessage[]): string[] {
+  const messages = new Map(branch.filter(message => message.sender === 'assistant').map(message => [message.uuid, message]));
+  const warnings = new Set<string>();
+  for (const row of document.querySelectorAll('article[data-perf-row="assistant"][data-of]')) {
+    const chips = row.querySelectorAll('[data-testid="assistant-message"] [data-citations]');
+    if (!chips.length) continue;
+    const message = messages.get(row.getAttribute('data-of')!);
+    const blocks = (message?.content ?? []).filter(block => block.type === 'text' && block.text);
+    const indexed = blocks.map(block => ({ block, ...citationContext(block.text!) }));
+    for (const chip of chips) {
+      if (chip.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+      const paragraph = chip.closest('p, li, td, blockquote, .standard-markdown');
+      if (!paragraph) continue;
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      range.setEndBefore(chip);
+      const before = range.cloneContents();
+      before.querySelectorAll('[data-citations]').forEach(node => node.remove());
+      const context = citationContext(before.textContent || '').normalized.slice(-48);
+      for (const link of chip.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+        if (!/^https?:\/\//i.test(link.getAttribute('href') || '') || !link.hostname || link.username || link.password) continue;
+        const url = link.href;
+        const matches: { block: ApiBlock; end: number }[] = [];
+        for (const { block, normalized, offsets } of indexed) {
+          const start = context && normalized.indexOf(context);
+          if (start === '' || start < 0) continue;
+          if (normalized.lastIndexOf(context) !== start) {
+            matches.length = 0;
+            break;
+          }
+          let end = offsets[start + context.length - 1];
+          end += block.text!.slice(end).match(/^[*_`~]+/)?.[0].length ?? 0;
+          matches.push({ block, end });
+        }
+        if (matches.length !== 1) {
+          const alreadyCited = blocks.some(block => block.citations?.some(citation =>
+            (citation.sources?.length ? citation.sources : [citation]).some(source => source.url === url)));
+          if (!alreadyCited) warnings.add('Claude: a visible source link could not be matched to a unique position in its answer.');
+          continue;
+        }
+        const { block, end } = matches[0];
+        const citations = block.citations ??= [];
+        if (!citations.some(citation => citation.end_index === end &&
+            (citation.sources?.length ? citation.sources : [citation]).some(source => source.url === url))) {
+          citations.push({ end_index: end, url, title: link.hostname });
+        }
+      }
+    }
+  }
+  return [...warnings];
+}
+
 /**
  * Claude platform parser
  */
@@ -519,6 +585,7 @@ export class ClaudeParser implements ChatParser {
     const projectFiles: ProjectFile[] = [];
     const branch = currentBranch(conversation);
     const citedNothing = await fillPageCitations(branch);
+    const citationWarnings = fillVisibleCitations(branch);
     const visualizations = await readClaudeVisualizations(branch.flatMap(message => message.sender === 'assistant'
       ? (message.content ?? []).filter(block => block.type === 'tool_use') : []));
     const pasteWarnings: string[] = [];
@@ -530,7 +597,7 @@ export class ClaudeParser implements ChatParser {
           : assistantMarkdown(message, artifacts, projectFiles, visualizations.markers),
       timestamp: message.created_at,
     }));
-    const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings, ...pasteWarnings];
+    const warnings = [...this.compareWithPage(messages.length), ...visualizations.warnings, ...pasteWarnings, ...citationWarnings];
     // Measured 2026-11-30: answers that used WebSearch/WebFetch came back with
     // citations [] in every text block while the page showed their source
     // chips (the page now loads conversations over an RPC). What the page

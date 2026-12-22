@@ -46,7 +46,7 @@ export function generatedFiles(root: HTMLElement): GeneratedFile[] {
   // A ChatGPT source badge is a role="button" popover trigger named after the
   // site, which can read like a filename ("Channel.io", measured 2026-12-01).
   const controls = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], [role="link"]'))
-    .filter(control => !control.matches('[data-d-component="popover-trigger"], [data-d-component="pressable"][role="link"][aria-label^="Open "]'));
+    .filter(control => !control.matches('button[data-testid="chatgpt-library-file-citation"], [data-d-component="popover-trigger"], [data-d-component="pressable"][role="link"][aria-label^="Open "]'));
   const names = new Set(controls.map(displayedFilename).filter(Boolean));
   for (const button of controls) {
     const label = (button.getAttribute('aria-label') || button.textContent || '').trim();

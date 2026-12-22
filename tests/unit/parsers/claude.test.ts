@@ -253,6 +253,45 @@ describe('ClaudeParser', () => {
       { type: 'tool_result', tool_use_id: id, name: 'WebSearch', content: [{ type: 'text', text: '#### Grok Bot\nhttps://docs.x.ai/grok-bot/overview.md' }] },
     ];
 
+    const chip = (url: string) => `<span data-citations><span data-copy-unwrap><a href="${url}">example.com</a></span></span>`;
+    const row = (uuid: string, html: string) => `<article data-perf-row="assistant" data-of="${uuid}">
+      <div data-testid="assistant-message"><div class="standard-markdown">${html}</div></div></article>`;
+
+    it('recovers visible links at the matching Markdown offsets even when the page reported no citations', async () => {
+      const answer = '**공고**를 확인하세요. 다음 문장입니다.\n\n다른 요건입니다.';
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'a1', sender: 'assistant', content: [...search('s'), text(answer)] }),
+      ] }) } });
+      vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, messages: [
+        { uuid: 'a1', blocks: [{ text: answer, citations: [] }] },
+      ] });
+      document.body.innerHTML = row('a1', `<li><strong>공고</strong>를 확인하세요. ${chip('https://example.com/1')} 다음 문장입니다.</li>
+        <p>다른 요건입니다. ${chip('https://example.com/2')} ${chip('javascript:void(0)')}</p><a href="https://other.test">ordinary</a>`);
+      const result = await parser.readConversation();
+      expect(result.warnings).toEqual([]);
+      expect(result.messages[0].contentMarkdown).toBe('**공고**를 확인하세요. [1] 다음 문장입니다.\n\n다른 요건입니다. [2]\n\n[1]: https://example.com/1 "example.com"\n[2]: https://example.com/2 "example.com"');
+    });
+
+    it('supplements a partially cited answer without duplicating the API source', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'a1', sender: 'assistant', content: [text('First. Second.', [citation(0, 6, 'https://example.com/1', 'First')])] }),
+      ] }) } });
+      document.body.innerHTML = row('a1', `<p>First. ${chip('https://example.com/1')} Second. ${chip('https://example.com/2')}</p>`);
+      const result = await parser.readConversation();
+      expect(result.messages[0].contentMarkdown).toBe('First. [1] Second. [2]\n\n[1]: https://example.com/1 "First"\n[2]: https://example.com/2 "example.com"');
+    });
+
+    it('does not guess an offset in repeated text or attach sources from another answer', async () => {
+      mockFetch({ [conversationPath]: { status: 200, body: conversation({ chat_messages: [
+        message({ uuid: 'a1', sender: 'assistant', content: [text('Repeated. Repeated. Unique.')] }),
+      ] }) } });
+      document.body.innerHTML = row('a1', `<p>Repeated. ${chip('https://example.com/1')}</p>`)
+        + row('other', `<p>Unique. ${chip('https://example.com/2')}</p>`);
+      const result = await parser.readConversation();
+      expect(result.messages[0].contentMarkdown).toBe('Repeated. Repeated. Unique.');
+      expect(result.warnings).toContainEqual(expect.stringContaining('unique position'));
+    });
+
     it('warns when answers that searched the web came back with no sources', async () => {
       mockFetch({ [conversationPath]: { status: 200, body: conversation({ current_leaf_message_uuid: 'a3', chat_messages: [
         message({ uuid: 'h0', content: [text('Compare them')] }),
